@@ -1,0 +1,1290 @@
+import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
+import { execFile, spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const PUBLIC_DIR = path.join(__dirname, 'public');
+const DATA_DIR = path.join(__dirname, 'data');
+const DROPS_FILE = path.join(DATA_DIR, 'drops.json');
+const FILES_DIR = path.join(DATA_DIR, 'files');
+const NOTES_DIR = path.join(DATA_DIR, 'notes');
+const RAG_INDEX_FILE = path.join(DATA_DIR, 'rag-index.json');
+const VIDEOS_DIR = process.env.VIDEOS_DIR || path.join(os.homedir(), 'Videos');
+const PROJECTS_ROOT = 'G:\\My Drive\\Antigravity\\Projects';
+const AUTOMATE_DIR = path.join(PROJECTS_ROOT, 'automate my day');
+const AUTOMATE_PY = path.join(AUTOMATE_DIR, '.venv', 'Scripts', 'python.exe');
+const YT_READY_DIR = path.join(AUTOMATE_DIR, 'modules', 'youtube', 'ready_for_upload');
+const YT_UPLOADED_DIR = path.join(AUTOMATE_DIR, 'modules', 'youtube', 'uploaded');
+const DEFAULT_RAG_FOLDERS = [
+  'Cert Training Guide',
+  'RHCSA Exam200',
+  'aws',
+  'training and certs',
+  'Learning Studio',
+  'youtube channels',
+];
+
+const HOST = process.env.HOST || '127.0.0.1';
+const PORT = Number(process.env.PORT || 8080);
+
+fs.mkdirSync(DATA_DIR, { recursive: true });
+fs.mkdirSync(FILES_DIR, { recursive: true });
+fs.mkdirSync(NOTES_DIR, { recursive: true });
+if (!fs.existsSync(DROPS_FILE)) {
+  fs.writeFileSync(DROPS_FILE, '[]', 'utf8');
+}
+
+const MIME_TYPES = {
+  '.html': 'text/html; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif',
+  '.mp4': 'video/mp4',
+  '.webm': 'video/webm',
+  '.mov': 'video/quicktime',
+  '.mkv': 'video/x-matroska',
+  '.mp3': 'audio/mpeg',
+  '.wav': 'audio/wav',
+  '.m4a': 'audio/mp4',
+  '.pdf': 'application/pdf',
+};
+
+const VIDEO_EXTS = new Set(['.mp4', '.webm', '.mov', '.mkv']);
+
+function sanitizeFileName(raw) {
+  const base = path.basename(String(raw || 'upload.bin')).replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').trim();
+  return base || `upload-${Date.now()}.bin`;
+}
+
+function resolveSafeChild(rootDir, relPath) {
+  const normalizedRoot = path.resolve(rootDir);
+  const target = path.resolve(normalizedRoot, relPath);
+  if (!target.startsWith(normalizedRoot + path.sep) && target !== normalizedRoot) {
+    return null;
+  }
+  return target;
+}
+
+function streamFileWithRange(req, res, fullPath, downloadName = null) {
+  let stat;
+  try {
+    stat = fs.statSync(fullPath);
+  } catch {
+    res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+    res.end('File not found');
+    return;
+  }
+
+  const ext = path.extname(fullPath).toLowerCase();
+  const contentType = MIME_TYPES[ext] || 'application/octet-stream';
+  const totalSize = stat.size;
+  const headers = {
+    'Content-Type': contentType,
+    'Accept-Ranges': 'bytes',
+    'Cache-Control': 'no-cache',
+  };
+
+  if (downloadName) {
+    headers['Content-Disposition'] = `attachment; filename="${sanitizeFileName(downloadName)}"`;
+  }
+
+  const range = req.headers.range;
+  if (range && !downloadName) {
+    const match = /^bytes=(\d*)-(\d*)$/.exec(range);
+    if (!match) {
+      res.writeHead(416, { 'Content-Range': `bytes */${totalSize}` });
+      res.end();
+      return;
+    }
+    const start = match[1] ? Number(match[1]) : 0;
+    const end = match[2] ? Math.min(Number(match[2]), totalSize - 1) : Math.min(start + 4 * 1024 * 1024 - 1, totalSize - 1);
+    if (start >= totalSize || start > end) {
+      res.writeHead(416, { 'Content-Range': `bytes */${totalSize}` });
+      res.end();
+      return;
+    }
+    headers['Content-Range'] = `bytes ${start}-${end}/${totalSize}`;
+    headers['Content-Length'] = end - start + 1;
+    res.writeHead(206, headers);
+    fs.createReadStream(fullPath, { start, end }).pipe(res);
+    return;
+  }
+
+  headers['Content-Length'] = totalSize;
+  res.writeHead(200, headers);
+  fs.createReadStream(fullPath).pipe(res);
+}
+
+function scanVideos(dir, baseDir, depth = 0, out = []) {
+  if (depth > 3 || !fs.existsSync(dir)) return out;
+  let entries;
+  try {
+    entries = fs.readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return out;
+  }
+  for (const entry of entries) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      if (/preview files|cache|temp/i.test(entry.name)) continue;
+      scanVideos(full, baseDir, depth + 1, out);
+    } else if (entry.isFile()) {
+      const ext = path.extname(entry.name).toLowerCase();
+      if (!VIDEO_EXTS.has(ext)) continue;
+      try {
+        const st = fs.statSync(full);
+        const rel = path.relative(baseDir, full).replace(/\\/g, '/');
+        const folder = path.dirname(rel) === '.' ? 'Videos' : path.dirname(rel);
+        out.push({
+          name: entry.name,
+          relPath: rel,
+          folder,
+          ext,
+          sizeBytes: st.size,
+          sizeMb: Number((st.size / 1024 ** 2).toFixed(1)),
+          mtimeMs: st.mtimeMs,
+        });
+      } catch {
+        // Skip unreadable files
+      }
+    }
+  }
+  return out;
+}
+
+let steamGamesCache = { ts: 0, games: [] };
+
+function scanSteamGames() {
+  const now = Date.now();
+  if (steamGamesCache.games.length && now - steamGamesCache.ts < 60000) {
+    return steamGamesCache.games;
+  }
+  const vdfPath = 'C:\\Program Files (x86)\\Steam\\steamapps\\libraryfolders.vdf';
+  const libs = new Set(['C:\\Program Files (x86)\\Steam']);
+  if (fs.existsSync(vdfPath)) {
+    try {
+      const raw = fs.readFileSync(vdfPath, 'utf8');
+      for (const m of raw.matchAll(/"path"\s+"([^"]+)"/g)) {
+        libs.add(m[1].replace(/\\\\/g, '\\'));
+      }
+    } catch {
+      // Fallback to default Steam library
+    }
+  }
+
+  const map = new Map();
+  for (const lib of libs) {
+    const sa = path.join(lib, 'steamapps');
+    if (!fs.existsSync(sa)) continue;
+    let files;
+    try {
+      files = fs.readdirSync(sa).filter((f) => /^appmanifest_\d+\.acf$/i.test(f));
+    } catch {
+      continue;
+    }
+    for (const f of files) {
+      try {
+        const acf = fs.readFileSync(path.join(sa, f), 'utf8');
+        const idMatch = acf.match(/"appid"\s+"(\d+)"/);
+        const nameMatch = acf.match(/"name"\s+"([^"]+)"/);
+        if (!idMatch || !nameMatch) continue;
+        const appId = idMatch[1];
+        const name = nameMatch[1];
+        if (/Steamworks|Proton|Runtime|Redistributable|Soundtrack|Dedicated Server/i.test(name)) continue;
+        map.set(appId, { appId, name });
+      } catch {
+        // Skip unreadable manifest
+      }
+    }
+  }
+  const games = [...map.values()].sort((a, b) => a.name.localeCompare(b.name));
+  steamGamesCache = { ts: now, games };
+  return games;
+}
+
+async function captureScreenJpeg(maxWidth = 1280) {
+  const tmpFile = path.join(os.tmpdir(), `champc-peek-${Date.now()}-${Math.random().toString(36).slice(2, 6)}.jpg`);
+  const escaped = tmpFile.replace(/'/g, "''");
+  const ps = `
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Drawing
+$bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+$bmp = New-Object System.Drawing.Bitmap($bounds.Width, $bounds.Height)
+$g = [System.Drawing.Graphics]::FromImage($bmp)
+$g.CopyFromScreen($bounds.Location, [System.Drawing.Point]::Empty, $bounds.Size)
+$g.Dispose()
+$targetW = [Math]::Min(${maxWidth}, $bounds.Width)
+$targetH = [int][Math]::Round($bounds.Height * ($targetW / $bounds.Width))
+$scaled = New-Object System.Drawing.Bitmap($targetW, $targetH)
+$sg = [System.Drawing.Graphics]::FromImage($scaled)
+$sg.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+$sg.DrawImage($bmp, 0, 0, $targetW, $targetH)
+$sg.Dispose()
+$bmp.Dispose()
+$codec = [System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object { $_.MimeType -eq 'image/jpeg' } | Select-Object -First 1
+$ep = New-Object System.Drawing.Imaging.EncoderParameters(1)
+$ep.Param[0] = New-Object System.Drawing.Imaging.EncoderParameter([System.Drawing.Imaging.Encoder]::Quality, [long]75)
+$scaled.Save('${escaped}', $codec, $ep)
+$scaled.Dispose()
+`;
+  const r = await runPowerShell(ps, 8000);
+  try {
+    if (!r.ok || !fs.existsSync(tmpFile)) return null;
+    return fs.readFileSync(tmpFile);
+  } finally {
+    try {
+      fs.unlinkSync(tmpFile);
+    } catch {
+      // Ignore cleanup error
+    }
+  }
+}
+
+// Local Study & Notes RAG Engine (Ollama nomic-embed-text)
+let ragIndex = { updatedAt: null, files: {}, chunks: [] };
+let ragIndexing = false;
+
+function loadRagIndex() {
+  try {
+    if (fs.existsSync(RAG_INDEX_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(RAG_INDEX_FILE, 'utf8'));
+      if (parsed && Array.isArray(parsed.chunks)) {
+        ragIndex = parsed;
+      }
+    }
+  } catch {
+    ragIndex = { updatedAt: null, files: {}, chunks: [] };
+  }
+}
+loadRagIndex();
+
+function collectNoteFiles() {
+  const roots = [
+    { label: 'Custom Notes', dir: NOTES_DIR },
+    ...DEFAULT_RAG_FOLDERS.map((name) => ({ label: name, dir: path.join(PROJECTS_ROOT, name) })),
+  ];
+  const found = [];
+  const skipDir = /^(node_modules|\.git|__pycache__|dist|build|assets|output|models|venv|\.venv)$/i;
+
+  function walk(dir, label, depth) {
+    if (depth > 3 || found.length >= 160 || !fs.existsSync(dir)) return;
+    let entries;
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const e of entries) {
+      if (found.length >= 160) break;
+      const full = path.join(dir, e.name);
+      if (e.isDirectory()) {
+        if (skipDir.test(e.name)) continue;
+        walk(full, label, depth + 1);
+      } else if (e.isFile() && /\.(md|txt)$/i.test(e.name)) {
+        try {
+          const st = fs.statSync(full);
+          if (st.size > 0 && st.size <= 45 * 1024) {
+            found.push({
+              fullPath: full,
+              label,
+              relName: `${label}/${path.relative(path.join(PROJECTS_ROOT, label), full).replace(/\\/g, '/')}`.replace(/\/+\.\.\//g, '/'),
+              title: e.name,
+              mtimeMs: st.mtimeMs,
+            });
+          }
+        } catch {
+          // Skip unreadable file
+        }
+      }
+    }
+  }
+
+  for (const r of roots) walk(r.dir, r.label, 0);
+  return found;
+}
+
+function chunkText(text, maxLen = 850, overlap = 120) {
+  const clean = text.replace(/\r\n/g, '\n').trim();
+  if (!clean) return [];
+  const chunks = [];
+  let i = 0;
+  while (i < clean.length && chunks.length < 25) {
+    const slice = clean.slice(i, i + maxLen).trim();
+    if (slice.length > 40) chunks.push(slice);
+    if (i + maxLen >= clean.length) break;
+    i += maxLen - overlap;
+  }
+  return chunks;
+}
+
+async function embedBatch(texts) {
+  const res = await fetch('http://127.0.0.1:11434/api/embed', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ model: 'nomic-embed-text:latest', input: texts }),
+  });
+  if (!res.ok) throw new Error(`Ollama embed error ${res.status}`);
+  const data = await res.json();
+  return data.embeddings || [];
+}
+
+function cosineSim(a, b) {
+  let dot = 0;
+  let na = 0;
+  let nb = 0;
+  const len = Math.min(a.length, b.length);
+  for (let i = 0; i < len; i++) {
+    dot += a[i] * b[i];
+    na += a[i] * a[i];
+    nb += b[i] * b[i];
+  }
+  return na && nb ? dot / (Math.sqrt(na) * Math.sqrt(nb)) : 0;
+}
+
+async function rebuildRagIndex() {
+  if (ragIndexing) return { ok: false, message: 'Indexing already in progress.' };
+  ragIndexing = true;
+  try {
+    const files = collectNoteFiles();
+    const prevFiles = ragIndex.files || {};
+    const prevChunksByPath = new Map();
+    for (const c of ragIndex.chunks || []) {
+      if (!prevChunksByPath.has(c.fullPath)) prevChunksByPath.set(c.fullPath, []);
+      prevChunksByPath.get(c.fullPath).push(c);
+    }
+
+    const nextFiles = {};
+    const nextChunks = [];
+    let embeddedCount = 0;
+
+    for (const f of files) {
+      nextFiles[f.fullPath] = { mtimeMs: f.mtimeMs, label: f.label, title: f.title };
+      if (prevFiles[f.fullPath]?.mtimeMs === f.mtimeMs && prevChunksByPath.has(f.fullPath)) {
+        nextChunks.push(...prevChunksByPath.get(f.fullPath));
+        continue;
+      }
+      const raw = fs.readFileSync(f.fullPath, 'utf8');
+      const parts = chunkText(raw);
+      if (!parts.length) continue;
+      const vecs = await embedBatch(parts);
+      for (let i = 0; i < parts.length && i < vecs.length; i++) {
+        nextChunks.push({
+          fullPath: f.fullPath,
+          source: `${f.label} / ${f.title}`,
+          folder: f.label,
+          text: parts[i],
+          vec: vecs[i],
+        });
+        embeddedCount++;
+      }
+    }
+
+    ragIndex = {
+      updatedAt: new Date().toISOString(),
+      files: nextFiles,
+      chunks: nextChunks,
+    };
+    fs.writeFileSync(RAG_INDEX_FILE, JSON.stringify(ragIndex), 'utf8');
+    return {
+      ok: true,
+      fileCount: Object.keys(nextFiles).length,
+      chunkCount: nextChunks.length,
+      newlyEmbedded: embeddedCount,
+    };
+  } finally {
+    ragIndexing = false;
+  }
+}
+
+// Automate My Day YouTube Studio Job Runner
+let activeYtJob = null;
+let lastYtJob = {
+  id: null,
+  name: 'Idle',
+  running: false,
+  exitCode: null,
+  startedAt: null,
+  finishedAt: null,
+  logs: [],
+};
+
+const AUTOMATE_TASKS = {
+  'check-views': {
+    label: 'Check YouTube Views',
+    cmd: AUTOMATE_PY,
+    args: ['modules\\youtube\\check_views.py'],
+  },
+  'smart-cutter': {
+    label: 'Smart Highlight Cutter',
+    cmd: AUTOMATE_PY,
+    args: ['modules\\youtube\\smart_cutter.py'],
+  },
+  'upload-shorts': {
+    label: 'Upload Ready Shorts',
+    cmd: AUTOMATE_PY,
+    args: ['modules\\youtube\\upload_shorts.py'],
+  },
+  'anatomy-short': {
+    label: 'Generate Daily Anatomy Short',
+    cmd: AUTOMATE_PY,
+    args: ['modules\\anatomy_shorts\\pipeline.py'],
+  },
+  'morning-briefing': {
+    label: 'Run Morning Briefing',
+    cmd: AUTOMATE_PY,
+    args: ['modules\\briefing\\daily_briefing.py'],
+  },
+  'pc-optimizer': {
+    label: 'Gaming PC Optimizer',
+    cmd: 'powershell.exe',
+    args: ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', 'modules\\gaming\\pc_optimizer.ps1'],
+  },
+};
+
+function startAutomateTask(taskId) {
+  if (activeYtJob) {
+    return { ok: false, message: `Job "${lastYtJob.name}" is already running.` };
+  }
+  const spec = AUTOMATE_TASKS[taskId];
+  if (!spec) {
+    return { ok: false, message: `Unknown task: ${taskId}` };
+  }
+
+  const jobState = {
+    id: taskId,
+    name: spec.label,
+    running: true,
+    exitCode: null,
+    startedAt: new Date().toISOString(),
+    finishedAt: null,
+    logs: [`[${new Date().toLocaleTimeString()}] Starting ${spec.label}...`],
+  };
+  lastYtJob = jobState;
+
+  const child = spawn(spec.cmd, spec.args, {
+    cwd: AUTOMATE_DIR,
+    windowsHide: true,
+    env: { ...process.env, PYTHONIOENCODING: 'utf-8', PYTHONUNBUFFERED: '1' },
+  });
+  activeYtJob = child;
+
+  const appendLines = (chunk) => {
+    const lines = chunk.toString('utf8').split(/\r?\n/).filter((l) => l.length > 0);
+    for (const l of lines) {
+      jobState.logs.push(l);
+      if (jobState.logs.length > 140) jobState.logs.shift();
+    }
+  };
+
+  child.stdout.on('data', appendLines);
+  child.stderr.on('data', appendLines);
+  child.on('close', (code) => {
+    jobState.running = false;
+    jobState.exitCode = code;
+    jobState.finishedAt = new Date().toISOString();
+    jobState.logs.push(`[${new Date().toLocaleTimeString()}] Finished with exit code ${code}.`);
+    if (activeYtJob === child) activeYtJob = null;
+  });
+  child.on('error', (err) => {
+    jobState.running = false;
+    jobState.exitCode = -1;
+    jobState.finishedAt = new Date().toISOString();
+    jobState.logs.push(`[Error] ${err.message}`);
+    if (activeYtJob === child) activeYtJob = null;
+  });
+
+  return { ok: true, message: `Started ${spec.label}.`, job: jobState };
+}
+
+function listYtBucket(dir) {
+  if (!fs.existsSync(dir)) return [];
+  try {
+    return fs
+      .readdirSync(dir, { withFileTypes: true })
+      .filter((e) => e.isFile() && VIDEO_EXTS.has(path.extname(e.name).toLowerCase()))
+      .map((e) => {
+        const st = fs.statSync(path.join(dir, e.name));
+        return {
+          name: e.name,
+          sizeMb: Number((st.size / 1024 ** 2).toFixed(1)),
+          mtimeMs: st.mtimeMs,
+        };
+      })
+      .sort((a, b) => b.mtimeMs - a.mtimeMs);
+  } catch {
+    return [];
+  }
+}
+
+function runExec(cmd, args, timeoutMs = 6000) {
+  return new Promise((resolve) => {
+    execFile(cmd, args, { timeout: timeoutMs, windowsHide: true }, (err, stdout, stderr) => {
+      resolve({
+        ok: !err,
+        stdout: (stdout || '').toString().trim(),
+        stderr: (stderr || '').toString().trim(),
+      });
+    });
+  });
+}
+
+function runPowerShell(script, timeoutMs = 8000) {
+  return runExec(
+    'powershell.exe',
+    ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', script],
+    timeoutMs,
+  );
+}
+
+// Accurate CPU % sampler using os.cpus() tick deltas
+let prevCpuSample = sampleCpuTicks();
+let latestCpuPct = 0;
+
+function sampleCpuTicks() {
+  const cpus = os.cpus();
+  let idle = 0;
+  let total = 0;
+  for (const cpu of cpus) {
+    idle += cpu.times.idle;
+    total += cpu.times.user + cpu.times.nice + cpu.times.sys + cpu.times.irq + cpu.times.idle;
+  }
+  return { idle, total };
+}
+
+setInterval(() => {
+  const cur = sampleCpuTicks();
+  const idleDiff = cur.idle - prevCpuSample.idle;
+  const totalDiff = cur.total - prevCpuSample.total;
+  prevCpuSample = cur;
+  if (totalDiff > 0) {
+    latestCpuPct = Math.max(0, Math.min(100, Math.round((1 - idleDiff / totalDiff) * 100)));
+  }
+}, 2000).unref();
+
+// Cached GPU, Tailscale, and Sunshine probes
+let gpuCache = { ts: 0, data: null };
+let tsCache = { ts: 0, data: null };
+let sunshineCache = { ts: 0, data: null };
+
+async function getGpuStats() {
+  const now = Date.now();
+  if (gpuCache.data && now - gpuCache.ts < 2500) return gpuCache.data;
+  const res = await runExec('nvidia-smi', [
+    '--query-gpu=name,utilization.gpu,temperature.gpu,memory.used,memory.total',
+    '--format=csv,noheader,nounits',
+  ], 3000);
+  if (res.ok && res.stdout) {
+    const line = res.stdout.split(/\r?\n/)[0];
+    const parts = line.split(',').map((s) => s.trim());
+    if (parts.length >= 5) {
+      gpuCache = {
+        ts: now,
+        data: {
+          name: parts[0],
+          utilPct: Number(parts[1]) || 0,
+          tempC: Number(parts[2]) || 0,
+          vramUsedMb: Number(parts[3]) || 0,
+          vramTotalMb: Number(parts[4]) || 0,
+        },
+      };
+      return gpuCache.data;
+    }
+  }
+  return gpuCache.data;
+}
+
+async function getTailnetPeers() {
+  const now = Date.now();
+  if (tsCache.data && now - tsCache.ts < 5000) return tsCache.data;
+  const res = await runExec('tailscale', ['status', '--json'], 4000);
+  if (!res.ok || !res.stdout) return tsCache.data || { self: null, peers: [] };
+  try {
+    const parsed = JSON.parse(res.stdout);
+    const self = parsed.Self
+      ? {
+          name: parsed.Self.HostName,
+          dnsName: (parsed.Self.DNSName || '').replace(/\.$/, ''),
+          ip: (parsed.Self.TailscaleIPs || [])[0] || '',
+          os: parsed.Self.OS || '',
+          online: true,
+        }
+      : null;
+
+    const peers = Object.values(parsed.Peer || {})
+      .map((p) => ({
+        name: p.HostName,
+        dnsName: (p.DNSName || '').replace(/\.$/, ''),
+        ip: (p.TailscaleIPs || [])[0] || '',
+        os: p.OS || '',
+        online: Boolean(p.Online),
+        active: Boolean(p.Active),
+        relay: p.Relay || '',
+        curAddr: p.CurAddr || '',
+        lastSeen: p.LastSeen || '',
+      }))
+      .sort((a, b) => Number(b.online) - Number(a.online) || a.name.localeCompare(b.name));
+
+    tsCache = { ts: now, data: { self, peers } };
+    return tsCache.data;
+  } catch {
+    return tsCache.data || { self: null, peers: [] };
+  }
+}
+
+async function getSunshineStatus() {
+  const now = Date.now();
+  if (sunshineCache.data && now - sunshineCache.ts < 4000) return sunshineCache.data;
+  const res = await runExec('curl.exe', ['-s', '--max-time', '2', 'http://127.0.0.1:47989/serverinfo'], 3000);
+  const online = res.ok && res.stdout.includes('status_code="200"');
+  const stateMatch = res.stdout.match(/<state>([^<]+)<\/state>/);
+  sunshineCache = {
+    ts: now,
+    data: {
+      online,
+      state: stateMatch ? stateMatch[1] : online ? 'ONLINE' : 'OFFLINE',
+    },
+  };
+  return sunshineCache.data;
+}
+
+function loadDrops() {
+  try {
+    const raw = fs.readFileSync(DROPS_FILE, 'utf8');
+    const arr = JSON.parse(raw);
+    return Array.isArray(arr) ? arr : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveDrops(drops) {
+  fs.writeFileSync(DROPS_FILE, JSON.stringify(drops.slice(0, 50), null, 2), 'utf8');
+}
+
+function sendJson(res, status, payload) {
+  const body = JSON.stringify(payload);
+  res.writeHead(status, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store',
+  });
+  res.end(body);
+}
+
+function readJsonBody(req, maxBytes = 65536) {
+  return new Promise((resolve, reject) => {
+    let size = 0;
+    const chunks = [];
+    req.on('data', (chunk) => {
+      size += chunk.length;
+      if (size > maxBytes) {
+        reject(new Error('Payload too large'));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => {
+      try {
+        const raw = Buffer.concat(chunks).toString('utf8');
+        resolve(raw ? JSON.parse(raw) : {});
+      } catch {
+        reject(new Error('Invalid JSON'));
+      }
+    });
+    req.on('error', reject);
+  });
+}
+
+async function handleAction(action, payload) {
+  switch (action) {
+    case 'lock': {
+      await runExec('rundll32.exe', ['user32.dll,LockWorkStation']);
+      return { ok: true, message: 'Workstation locked.' };
+    }
+    case 'monitor-off': {
+      const ps = `
+Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public class M { [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr h, uint m, IntPtr w, IntPtr l); }'
+[M]::SendMessage([IntPtr]0xFFFF, 0x0112, [IntPtr]0xF170, [IntPtr]2) | Out-Null
+`;
+      await runPowerShell(ps);
+      return { ok: true, message: 'Display sleep signal sent.' };
+    }
+    case 'hide-overlays': {
+      const ps = `
+Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public class H { [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int n); }'
+$targets = Get-Process -Name 'OpenClaw.Tray.WinUI' -ErrorAction SilentlyContinue
+$count = 0
+foreach ($p in $targets) {
+  if ($p.MainWindowHandle -ne [IntPtr]::Zero) {
+    [H]::ShowWindow($p.MainWindowHandle, 0) | Out-Null
+    $count++
+  }
+}
+Write-Output $count
+`;
+      const res = await runPowerShell(ps);
+      return { ok: true, message: `Hidden ${res.stdout || '0'} floating overlay window(s).` };
+    }
+    case 'launch-steam-bp': {
+      await runPowerShell('Start-Process "steam://open/bigpicture"');
+      return { ok: true, message: 'Launched Steam Big Picture.' };
+    }
+    case 'media-playpause':
+    case 'media-next':
+    case 'vol-mute':
+    case 'vol-up':
+    case 'vol-down': {
+      const vkMap = {
+        'media-playpause': '0xB3',
+        'media-next': '0xB0',
+        'vol-mute': '0xAD',
+        'vol-up': '0xAF',
+        'vol-down': '0xAE',
+      };
+      const vk = vkMap[action];
+      const ps = `
+Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public class K { [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra); }'
+[K]::keybd_event(${vk}, 0, 0, [UIntPtr]::Zero)
+[K]::keybd_event(${vk}, 0, 2, [UIntPtr]::Zero)
+`;
+      await runPowerShell(ps);
+      return { ok: true, message: `Sent ${action}.` };
+    }
+    case 'ping-peer': {
+      const peer = String(payload?.peer || '').trim();
+      if (!/^[a-zA-Z0-9._-]{1,64}$/.test(peer)) {
+        return { ok: false, message: 'Invalid peer name.' };
+      }
+      const res = await runExec('tailscale', ['ping', '--c', '2', peer], 8000);
+      const output = res.stdout || res.stderr || 'No reply';
+      return { ok: res.ok && output.includes('pong'), message: output };
+    }
+    case 'open-url': {
+      const url = String(payload?.url || '').trim();
+      if (!/^https?:\/\/[^\s"'`<>]{1,2048}$/i.test(url)) {
+        return { ok: false, message: 'Only valid http(s) URLs are allowed.' };
+      }
+      await runPowerShell(`Start-Process -FilePath '${url.replace(/'/g, "''")}'`);
+      return { ok: true, message: `Opened URL on ${os.hostname()}.` };
+    }
+    default:
+      return { ok: false, message: `Unknown action: ${action}` };
+  }
+}
+
+const server = http.createServer(async (req, res) => {
+  try {
+    const urlObj = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
+    const pathname = urlObj.pathname;
+
+    if (req.method === 'GET' && pathname === '/api/telemetry') {
+      const [gpu, tailnet, sunshine] = await Promise.all([
+        getGpuStats(),
+        getTailnetPeers(),
+        getSunshineStatus(),
+      ]);
+      const totalMem = os.totalmem();
+      const freeMem = os.freemem();
+      return sendJson(res, 200, {
+        hostname: os.hostname(),
+        platform: `${os.type()} ${os.release()}`,
+        uptimeSec: Math.floor(os.uptime()),
+        cpu: {
+          model: os.cpus()[0]?.model || 'CPU',
+          cores: os.cpus().length,
+          utilPct: latestCpuPct,
+        },
+        memory: {
+          usedGb: Number(((totalMem - freeMem) / 1024 ** 3).toFixed(1)),
+          totalGb: Number((totalMem / 1024 ** 3).toFixed(1)),
+          usedPct: Math.round(((totalMem - freeMem) / totalMem) * 100),
+        },
+        gpu,
+        sunshine,
+        tailnet,
+        timestamp: Date.now(),
+      });
+    }
+
+    if (req.method === 'POST' && pathname === '/api/action') {
+      const body = await readJsonBody(req);
+      const result = await handleAction(body.action, body);
+      return sendJson(res, result.ok ? 200 : 400, result);
+    }
+
+    if (req.method === 'GET' && pathname === '/api/clipboard/pull') {
+      const r = await runPowerShell('Get-Clipboard -Raw -ErrorAction SilentlyContinue');
+      return sendJson(res, 200, { ok: true, text: r.stdout || '' });
+    }
+
+    if (req.method === 'POST' && pathname === '/api/clipboard/push') {
+      const body = await readJsonBody(req);
+      const text = String(body.text || '');
+      if (!text) return sendJson(res, 400, { ok: false, message: 'Empty text.' });
+      const b64 = Buffer.from(text, 'utf8').toString('base64');
+      await runPowerShell(
+        `$t = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${b64}')); Set-Clipboard -Value $t`,
+      );
+      return sendJson(res, 200, { ok: true, message: `Copied to ${os.hostname()} clipboard.` });
+    }
+
+    if (req.method === 'GET' && pathname === '/api/drops') {
+      return sendJson(res, 200, { ok: true, drops: loadDrops() });
+    }
+
+    if (req.method === 'POST' && pathname === '/api/drops') {
+      const body = await readJsonBody(req);
+      const text = String(body.text || '').trim();
+      if (!text) return sendJson(res, 400, { ok: false, message: 'Note cannot be empty.' });
+      const drops = loadDrops();
+      const entry = {
+        id: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`,
+        text,
+        isUrl: /^https?:\/\/\S+$/i.test(text),
+        createdAt: new Date().toISOString(),
+      };
+      drops.unshift(entry);
+      saveDrops(drops);
+      return sendJson(res, 201, { ok: true, drop: entry, drops });
+    }
+
+    if (req.method === 'DELETE' && pathname.startsWith('/api/drops/')) {
+      const id = pathname.slice('/api/drops/'.length);
+      const drops = loadDrops().filter((d) => d.id !== id);
+      saveDrops(drops);
+      return sendJson(res, 200, { ok: true, drops });
+    }
+
+    // Ollama Local AI Proxy (127.0.0.1:11434)
+    if (req.method === 'GET' && pathname === '/api/ai/models') {
+      try {
+        const [tagsRes, psRes] = await Promise.all([
+          fetch('http://127.0.0.1:11434/api/tags'),
+          fetch('http://127.0.0.1:11434/api/ps'),
+        ]);
+        const tags = tagsRes.ok ? await tagsRes.json() : { models: [] };
+        const ps = psRes.ok ? await psRes.json() : { models: [] };
+        const models = (tags.models || [])
+          .filter((m) => !String(m.name || '').includes('embed'))
+          .map((m) => ({
+            name: m.name,
+            sizeGb: Number(((m.size || 0) / 1024 ** 3).toFixed(1)),
+            paramSize: m.details?.parameter_size || '',
+            quant: m.details?.quantization_level || '',
+          }));
+        const loaded = (ps.models || []).map((m) => ({
+          name: m.name,
+          vramGb: Number(((m.size_vram || 0) / 1024 ** 3).toFixed(1)),
+        }));
+        return sendJson(res, 200, { ok: true, models, loaded });
+      } catch (err) {
+        return sendJson(res, 502, { ok: false, message: 'Ollama is not reachable on 127.0.0.1:11434.' });
+      }
+    }
+
+    if (req.method === 'POST' && pathname === '/api/ai/unload') {
+      const body = await readJsonBody(req);
+      const model = String(body.model || '').trim();
+      if (!model) return sendJson(res, 400, { ok: false, message: 'Model name required.' });
+      const r = await fetch('http://127.0.0.1:11434/api/generate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ model, keep_alive: 0 }),
+      });
+      return sendJson(res, r.ok ? 200 : 502, { ok: r.ok, message: r.ok ? `Unloaded ${model} from VRAM.` : 'Unload failed.' });
+    }
+
+    if (req.method === 'POST' && pathname === '/api/ai/chat') {
+      const body = await readJsonBody(req, 512 * 1024);
+      const model = String(body.model || '').trim();
+      const messages = Array.isArray(body.messages) ? body.messages : [];
+      if (!model || !messages.length) {
+        return sendJson(res, 400, { ok: false, message: 'Model and messages are required.' });
+      }
+
+      const ac = new AbortController();
+      res.on('close', () => {
+        if (!res.writableEnded) ac.abort();
+      });
+
+      const upstream = await fetch('http://127.0.0.1:11434/api/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ model, messages, stream: true }),
+        signal: ac.signal,
+      });
+
+      if (!upstream.ok || !upstream.body) {
+        const errText = await upstream.text().catch(() => 'Ollama error');
+        return sendJson(res, 502, { ok: false, message: errText });
+      }
+
+      res.writeHead(200, {
+        'Content-Type': 'application/x-ndjson; charset=utf-8',
+        'Cache-Control': 'no-store',
+        'X-Accel-Buffering': 'no',
+      });
+
+      const reader = upstream.body.getReader();
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          res.write(Buffer.from(value));
+        }
+      } catch {
+        // Client disconnected or aborted
+      } finally {
+        res.end();
+      }
+      return;
+    }
+
+    // File Drop Storage APIs (data/files/)
+    if (req.method === 'GET' && pathname === '/api/files') {
+      const files = fs
+        .readdirSync(FILES_DIR, { withFileTypes: true })
+        .filter((e) => e.isFile())
+        .map((e) => {
+          const full = path.join(FILES_DIR, e.name);
+          const st = fs.statSync(full);
+          const ext = path.extname(e.name).toLowerCase();
+          return {
+            name: e.name,
+            ext,
+            isVideo: VIDEO_EXTS.has(ext),
+            sizeBytes: st.size,
+            sizeMb: Number((st.size / 1024 ** 2).toFixed(2)),
+            mtimeMs: st.mtimeMs,
+          };
+        })
+        .sort((a, b) => b.mtimeMs - a.mtimeMs);
+      return sendJson(res, 200, { ok: true, files });
+    }
+
+    if (req.method === 'POST' && pathname === '/api/files/upload') {
+      const rawName = decodeURIComponent(String(req.headers['x-file-name'] || 'upload.bin'));
+      let safeName = sanitizeFileName(rawName);
+      let destPath = path.join(FILES_DIR, safeName);
+      if (fs.existsSync(destPath)) {
+        const ext = path.extname(safeName);
+        const stem = path.basename(safeName, ext);
+        safeName = `${stem}-${Date.now().toString(36)}${ext}`;
+        destPath = path.join(FILES_DIR, safeName);
+      }
+
+      const ws = fs.createWriteStream(destPath);
+      let written = 0;
+      req.on('data', (chunk) => {
+        written += chunk.length;
+      });
+      await new Promise((resolve, reject) => {
+        ws.on('finish', resolve);
+        ws.on('error', reject);
+        req.on('error', reject);
+        req.pipe(ws);
+      });
+      return sendJson(res, 201, {
+        ok: true,
+        name: safeName,
+        sizeBytes: written,
+        message: `Uploaded ${safeName} (${(written / 1024 ** 2).toFixed(2)} MB).`,
+      });
+    }
+
+    if (req.method === 'GET' && pathname.startsWith('/api/files/stream/')) {
+      const name = sanitizeFileName(decodeURIComponent(pathname.slice('/api/files/stream/'.length)));
+      const full = resolveSafeChild(FILES_DIR, name);
+      if (!full) return sendJson(res, 400, { ok: false, message: 'Invalid filename.' });
+      return streamFileWithRange(req, res, full, null);
+    }
+
+    if (req.method === 'GET' && pathname.startsWith('/api/files/download/')) {
+      const name = sanitizeFileName(decodeURIComponent(pathname.slice('/api/files/download/'.length)));
+      const full = resolveSafeChild(FILES_DIR, name);
+      if (!full) return sendJson(res, 400, { ok: false, message: 'Invalid filename.' });
+      return streamFileWithRange(req, res, full, name);
+    }
+
+    if (req.method === 'DELETE' && pathname.startsWith('/api/files/')) {
+      const name = sanitizeFileName(decodeURIComponent(pathname.slice('/api/files/'.length)));
+      const full = resolveSafeChild(FILES_DIR, name);
+      if (!full || !fs.existsSync(full)) return sendJson(res, 404, { ok: false, message: 'File not found.' });
+      fs.unlinkSync(full);
+      return sendJson(res, 200, { ok: true, message: `Deleted ${name}.` });
+    }
+
+    // Local Videos & Captures Library (read-only)
+    if (req.method === 'GET' && pathname === '/api/media/videos') {
+      const videos = scanVideos(VIDEOS_DIR, VIDEOS_DIR).sort((a, b) => b.mtimeMs - a.mtimeMs);
+      const folders = [...new Set(videos.map((v) => v.folder))].sort();
+      return sendJson(res, 200, { ok: true, root: VIDEOS_DIR, folders, videos });
+    }
+
+    if (req.method === 'GET' && pathname === '/api/media/stream') {
+      const rel = urlObj.searchParams.get('path') || '';
+      const full = resolveSafeChild(VIDEOS_DIR, rel);
+      if (!full) return sendJson(res, 400, { ok: false, message: 'Invalid video path.' });
+      return streamFileWithRange(req, res, full, null);
+    }
+
+    if (req.method === 'GET' && pathname === '/api/media/download') {
+      const rel = urlObj.searchParams.get('path') || '';
+      const full = resolveSafeChild(VIDEOS_DIR, rel);
+      if (!full) return sendJson(res, 400, { ok: false, message: 'Invalid video path.' });
+      return streamFileWithRange(req, res, full, path.basename(full));
+    }
+
+    // Live Screen Peek & Remote Game/App Launcher
+    if (req.method === 'GET' && pathname === '/api/screen/peek') {
+      const width = Math.max(480, Math.min(1920, Number(urlObj.searchParams.get('w') || 1280)));
+      const jpg = await captureScreenJpeg(width);
+      if (!jpg) return sendJson(res, 500, { ok: false, message: 'Screen capture failed.' });
+      res.writeHead(200, {
+        'Content-Type': 'image/jpeg',
+        'Content-Length': jpg.length,
+        'Cache-Control': 'no-store',
+      });
+      res.end(jpg);
+      return;
+    }
+
+    if (req.method === 'GET' && pathname === '/api/launcher/games') {
+      const games = scanSteamGames();
+      const quickApps = [
+        { id: 'steam-bp', name: 'Steam Big Picture', category: 'Gaming' },
+        { id: 'discord', name: 'Discord', category: 'Social' },
+        { id: 'chrome', name: 'Google Chrome', category: 'Browser' },
+        { id: 'explorer', name: 'File Explorer', category: 'System' },
+        { id: 'taskmgr', name: 'Task Manager', category: 'System' },
+      ];
+      return sendJson(res, 200, { ok: true, games, quickApps });
+    }
+
+    if (req.method === 'POST' && pathname === '/api/launcher/launch') {
+      const body = await readJsonBody(req);
+      if (body.appId) {
+        const appId = String(body.appId).trim();
+        if (!/^\d{1,10}$/.test(appId)) {
+          return sendJson(res, 400, { ok: false, message: 'Invalid Steam AppID.' });
+        }
+        await runPowerShell(`Start-Process "steam://rungameid/${appId}"`);
+        return sendJson(res, 200, { ok: true, message: `Launching Steam App ${appId} on ${os.hostname()}…` });
+      }
+      const quickId = String(body.quickId || '').trim();
+      const quickMap = {
+        'steam-bp': 'Start-Process "steam://open/bigpicture"',
+        discord: 'Start-Process "$env:LOCALAPPDATA\\Discord\\Update.exe" -ArgumentList "--processStart Discord.exe"',
+        chrome: 'Start-Process "chrome.exe"',
+        explorer: 'Start-Process "explorer.exe"',
+        taskmgr: 'Start-Process "taskmgr.exe"',
+      };
+      if (!quickMap[quickId]) {
+        return sendJson(res, 400, { ok: false, message: 'Unknown app target.' });
+      }
+      await runPowerShell(quickMap[quickId]);
+      return sendJson(res, 200, { ok: true, message: `Launched ${quickId} on ${os.hostname()}.` });
+    }
+
+    // Private Study & Notes AI (RAG) APIs
+    if (req.method === 'GET' && pathname === '/api/notes/status') {
+      const folderCounts = {};
+      for (const meta of Object.values(ragIndex.files || {})) {
+        folderCounts[meta.label] = (folderCounts[meta.label] || 0) + 1;
+      }
+      return sendJson(res, 200, {
+        ok: true,
+        indexing: ragIndexing,
+        updatedAt: ragIndex.updatedAt,
+        fileCount: Object.keys(ragIndex.files || {}).length,
+        chunkCount: (ragIndex.chunks || []).length,
+        folders: folderCounts,
+      });
+    }
+
+    if (req.method === 'POST' && pathname === '/api/notes/index') {
+      const result = await rebuildRagIndex();
+      return sendJson(res, result.ok ? 200 : 409, result);
+    }
+
+    if (req.method === 'POST' && pathname === '/api/notes/ask') {
+      const body = await readJsonBody(req);
+      const question = String(body.question || '').trim();
+      const model = String(body.model || 'qwen2.5:latest').trim();
+      const mode = String(body.mode || 'qa'); // 'qa' | 'quiz'
+      const folderFilter = String(body.folder || 'ALL');
+      if (!question) return sendJson(res, 400, { ok: false, message: 'Question is required.' });
+      if (!(ragIndex.chunks || []).length) {
+        return sendJson(res, 400, { ok: false, message: 'Notes index is empty. Tap Index Notes first.' });
+      }
+
+      const [qVec] = await embedBatch([question]);
+      const pool =
+        folderFilter === 'ALL'
+          ? ragIndex.chunks
+          : ragIndex.chunks.filter((c) => c.folder === folderFilter);
+
+      const top = pool
+        .map((c) => ({ ...c, score: cosineSim(qVec, c.vec) }))
+        .sort((a, b) => b.score - a.score)
+        .slice(0, 5);
+
+      const contextBlock = top
+        .map((c, idx) => `[Source ${idx + 1}: ${c.source}]\n${c.text}`)
+        .join('\n\n---\n\n');
+
+      const systemPrompt =
+        mode === 'quiz'
+          ? 'You are a concise certification & study tutor. Using ONLY the provided local notes, create 3 high-value multiple-choice or short-answer quiz questions with an Answer Key at the bottom. Cite [Source N] for each answer.'
+          : 'You are a private local study assistant. Answer the user using ONLY the provided local notes below. Cite sources as [Source N]. If the notes do not contain the answer, say so clearly.';
+
+      const ac = new AbortController();
+      res.on('close', () => {
+        if (!res.writableEnded) ac.abort();
+      });
+
+      const upstream = await fetch('http://127.0.0.1:11434/api/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model,
+          stream: true,
+          messages: [
+            { role: 'system', content: systemPrompt },
+            { role: 'user', content: `Local Notes:\n${contextBlock}\n\nRequest: ${question}` },
+          ],
+        }),
+        signal: ac.signal,
+      });
+
+      if (!upstream.ok || !upstream.body) {
+        return sendJson(res, 502, { ok: false, message: 'Ollama chat failed.' });
+      }
+
+      res.writeHead(200, {
+        'Content-Type': 'application/x-ndjson; charset=utf-8',
+        'Cache-Control': 'no-store',
+        'X-Accel-Buffering': 'no',
+      });
+
+      // Emit retrieved sources first as a metadata line
+      res.write(
+        `${JSON.stringify({
+          sources: top.map((c, i) => ({
+            num: i + 1,
+            source: c.source,
+            score: Number(c.score.toFixed(2)),
+          })),
+        })}\n`,
+      );
+
+      const reader = upstream.body.getReader();
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          res.write(Buffer.from(value));
+        }
+      } catch {
+        // Aborted
+      } finally {
+        res.end();
+      }
+      return;
+    }
+
+    // Automate My Day YouTube Studio APIs
+    if (req.method === 'GET' && pathname === '/api/yt/status') {
+      const ready = listYtBucket(YT_READY_DIR);
+      const uploaded = listYtBucket(YT_UPLOADED_DIR);
+      let briefingSnippet = '';
+      const briefingPath = path.join(AUTOMATE_DIR, 'daily_briefing.md');
+      if (fs.existsSync(briefingPath)) {
+        try {
+          briefingSnippet = fs.readFileSync(briefingPath, 'utf8').slice(0, 1800);
+        } catch {
+          briefingSnippet = '';
+        }
+      }
+      return sendJson(res, 200, {
+        ok: true,
+        dir: AUTOMATE_DIR,
+        readyCount: ready.length,
+        uploadedCount: uploaded.length,
+        job: lastYtJob,
+        briefingSnippet,
+      });
+    }
+
+    if (req.method === 'GET' && pathname === '/api/yt/videos') {
+      const bucket = urlObj.searchParams.get('bucket') === 'uploaded' ? 'uploaded' : 'ready';
+      const dir = bucket === 'uploaded' ? YT_UPLOADED_DIR : YT_READY_DIR;
+      return sendJson(res, 200, { ok: true, bucket, videos: listYtBucket(dir) });
+    }
+
+    if (req.method === 'GET' && pathname === '/api/yt/stream') {
+      const bucket = urlObj.searchParams.get('bucket') === 'uploaded' ? 'uploaded' : 'ready';
+      const file = sanitizeFileName(urlObj.searchParams.get('file') || '');
+      const full = resolveSafeChild(bucket === 'uploaded' ? YT_UPLOADED_DIR : YT_READY_DIR, file);
+      if (!full) return sendJson(res, 400, { ok: false, message: 'Invalid file.' });
+      return streamFileWithRange(req, res, full, null);
+    }
+
+    if (req.method === 'GET' && pathname === '/api/yt/download') {
+      const bucket = urlObj.searchParams.get('bucket') === 'uploaded' ? 'uploaded' : 'ready';
+      const file = sanitizeFileName(urlObj.searchParams.get('file') || '');
+      const full = resolveSafeChild(bucket === 'uploaded' ? YT_UPLOADED_DIR : YT_READY_DIR, file);
+      if (!full) return sendJson(res, 400, { ok: false, message: 'Invalid file.' });
+      return streamFileWithRange(req, res, full, file);
+    }
+
+    if (req.method === 'POST' && pathname === '/api/yt/run') {
+      const body = await readJsonBody(req);
+      const result = startAutomateTask(String(body.task || ''));
+      return sendJson(res, result.ok ? 200 : 400, result);
+    }
+
+    if (req.method === 'POST' && pathname === '/api/yt/stop') {
+      if (!activeYtJob) return sendJson(res, 200, { ok: true, message: 'No job running.' });
+      try {
+        activeYtJob.kill();
+      } catch {
+        // Ignore
+      }
+      return sendJson(res, 200, { ok: true, message: 'Stop signal sent.' });
+    }
+
+    // Static assets
+    let filePath = pathname === '/' ? '/index.html' : pathname;
+    const safePath = path.normalize(filePath).replace(/^(\.\.[/\\])+/, '');
+    const fullPath = path.join(PUBLIC_DIR, safePath);
+    if (!fullPath.startsWith(PUBLIC_DIR) || !fs.existsSync(fullPath) || fs.statSync(fullPath).isDirectory()) {
+      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('Not found');
+      return;
+    }
+
+    const ext = path.extname(fullPath).toLowerCase();
+    res.writeHead(200, {
+      'Content-Type': MIME_TYPES[ext] || 'application/octet-stream',
+      'Cache-Control': ext === '.html' ? 'no-cache' : 'public, max-age=300',
+    });
+    fs.createReadStream(fullPath).pipe(res);
+  } catch (err) {
+    sendJson(res, 500, { ok: false, message: err?.message || 'Internal error' });
+  }
+});
+
+server.listen(PORT, HOST, () => {
+  console.log(`Tailnet Command Center listening on http://${HOST}:${PORT}`);
+});

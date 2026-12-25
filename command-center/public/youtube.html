@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#090b10" />
+  <title>CHAMPC · YouTube Automation Studio</title>
+  <link rel="manifest" href="/manifest.json" />
+  <link rel="stylesheet" href="/styles.css" />
+  <link rel="stylesheet" href="/youtube.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="status-dot online" id="jobDot" aria-hidden="true"></span>
+      <div>
+        <h1>YouTube Automation Studio</h1>
+        <p class="subtitle" id="studioMeta">automate my day · Loading counts…</p>
+      </div>
+    </div>
+    <div class="topbar-badges">
+      <a class="pill" href="/" style="text-decoration:none;">&larr; Command</a>
+      <a class="pill" href="/notes.html" style="text-decoration:none;">Notes AI</a>
+      <a class="pill" href="/media.html" style="text-decoration:none;">Files &amp; Media</a>
+    </div>
+  </header>
+
+  <main class="grid">
+    <!-- 9:16 Vertical Shorts Preview Player -->
+    <section class="card card-span hidden" id="playerCard" aria-labelledby="playerTitle">
+      <div class="card-head">
+        <h2 id="playerTitle">Preview Short</h2>
+        <div class="inline-actions">
+          <a class="btn tiny primary" id="playerDownload" download style="text-decoration:none;display:inline-flex;align-items:center;">Download</a>
+          <button class="btn tiny" id="closePlayerBtn">Close</button>
+        </div>
+      </div>
+      <div class="short-player-wrap">
+        <video id="shortPlayer" class="short-player" controls playsinline preload="metadata"></video>
+      </div>
+    </section>
+
+    <!-- 1-Tap Automation Pipelines -->
+    <section class="card card-span" aria-labelledby="sec-pipelines">
+      <div class="card-head">
+        <h2 id="sec-pipelines">Automate My Day Pipelines</h2>
+        <div class="inline-actions">
+          <span class="pill mono" id="jobBadge">Idle</span>
+          <button class="btn tiny danger hidden" id="stopJobBtn">Stop Job</button>
+        </div>
+      </div>
+
+      <div class="pipeline-grid">
+        <button class="btn primary" data-task="smart-cutter">Smart Highlight Cutter</button>
+        <button class="btn primary" data-task="upload-shorts">Upload Ready Shorts</button>
+        <button class="btn" data-task="anatomy-short">Daily Anatomy Short</button>
+        <button class="btn" data-task="check-views">Check YouTube Views</button>
+        <button class="btn" data-task="morning-briefing">Morning Briefing</button>
+        <button class="btn" data-task="pc-optimizer">Gaming PC Optimizer</button>
+      </div>
+
+      <pre class="log-box mono" id="logBox">Ready. Tap any pipeline above to run it on CHAMPC with live logs.</pre>
+    </section>
+
+    <!-- Ready-for-Upload & Uploaded Shorts Queue -->
+    <section class="card card-span" aria-labelledby="sec-queue">
+      <div class="card-head">
+        <h2 id="sec-queue">Shorts Queue</h2>
+        <div class="bucket-tabs">
+          <button type="button" class="folder-pill active" id="tabReady">Ready (0)</button>
+          <button type="button" class="folder-pill" id="tabUploaded">Uploaded (0)</button>
+        </div>
+      </div>
+
+      <label for="shortSearch" class="sr-only">Search Shorts</label>
+      <input type="search" id="shortSearch" class="search-input" placeholder="Filter by game or vibe (e.g. TEKKEN, hype, chill, NINJA)…" />
+
+      <ul class="media-list" id="shortsList"></ul>
+    </section>
+  </main>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <script src="/youtube.js" type="module"></script>
+</body>
+</html>

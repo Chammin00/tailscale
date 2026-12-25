@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#090b10" />
+  <title>CHAMPC · Files &amp; Media Streamer</title>
+  <link rel="manifest" href="/manifest.json" />
+  <link rel="stylesheet" href="/styles.css" />
+  <link rel="stylesheet" href="/media.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="status-dot online" aria-hidden="true"></span>
+      <div>
+        <h1>Files &amp; Media Streamer</h1>
+        <p class="subtitle">Direct Tailnet transfer &amp; 206 byte-range video streaming</p>
+      </div>
+    </div>
+    <div class="topbar-badges">
+      <a class="pill" href="/" style="text-decoration:none;">&larr; Command</a>
+      <a class="pill" href="/launcher.html" style="text-decoration:none;">Launcher</a>
+      <a class="pill" href="/ai.html" style="text-decoration:none;">Local AI</a>
+    </div>
+  </header>
+
+  <main class="grid">
+    <!-- Built-In Video Player (appears when playing a clip) -->
+    <section class="card card-span hidden" id="playerCard" aria-labelledby="playerTitle">
+      <div class="card-head">
+        <h2 id="playerTitle">Now Playing</h2>
+        <div class="inline-actions">
+          <a class="btn tiny primary" id="playerDownload" download style="text-decoration:none;display:inline-flex;align-items:center;">Download</a>
+          <button class="btn tiny" id="closePlayerBtn">Close</button>
+        </div>
+      </div>
+      <video id="videoPlayer" class="video-player" controls playsinline preload="metadata"></video>
+    </section>
+
+    <!-- File Drop Box (Phone <-> PC) -->
+    <section class="card card-span" aria-labelledby="sec-drop">
+      <div class="card-head">
+        <h2 id="sec-drop">Tailnet File Drop</h2>
+        <span class="muted mono" id="fileCount">-- files</span>
+      </div>
+
+      <label class="dropzone" id="dropzone" for="fileInput">
+        <input type="file" id="fileInput" multiple class="sr-only" />
+        <span class="dropzone-title">Tap to pick files or drag &amp; drop here</span>
+        <span class="muted">Streams directly to CHAMPC (videos, APKs, ZIPs, photos — no cloud limit)</span>
+      </label>
+
+      <div class="upload-progress hidden" id="uploadProgress">
+        <div class="metric-row">
+          <span class="label" id="uploadLabel">Uploading…</span>
+          <span class="val mono" id="uploadPct">0%</span>
+        </div>
+        <div class="bar"><div class="bar-fill cyan" id="uploadBar"></div></div>
+      </div>
+
+      <ul class="media-list" id="fileList"></ul>
+    </section>
+
+    <!-- Local Videos & Game Captures Library -->
+    <section class="card card-span" aria-labelledby="sec-videos">
+      <div class="card-head">
+        <h2 id="sec-videos">PC Videos &amp; Game Captures</h2>
+        <span class="muted mono" id="videoCount">-- clips</span>
+      </div>
+
+      <div class="filter-bar">
+        <label for="videoSearch" class="sr-only">Filter videos</label>
+        <input type="search" id="videoSearch" class="search-input" placeholder="Search clips (e.g. Gears, Ninja Gaiden, Tekken)…" />
+        <div class="folder-pills" id="folderPills"></div>
+      </div>
+
+      <ul class="media-list" id="videoList"></ul>
+    </section>
+  </main>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <script src="/media.js" type="module"></script>
+</body>
+</html>

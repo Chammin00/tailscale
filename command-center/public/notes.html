@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#090b10" />
+  <title>CHAMPC · Private Study &amp; Notes AI</title>
+  <link rel="manifest" href="/manifest.json" />
+  <link rel="stylesheet" href="/styles.css" />
+  <link rel="stylesheet" href="/notes.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="status-dot online" aria-hidden="true"></span>
+      <div>
+        <h1>Private Study &amp; Notes AI</h1>
+        <p class="subtitle" id="indexMeta">Local RAG · nomic-embed-text + RTX 4080</p>
+      </div>
+    </div>
+    <div class="topbar-badges">
+      <a class="pill" href="/" style="text-decoration:none;">&larr; Command</a>
+      <a class="pill" href="/ai.html" style="text-decoration:none;">Local AI</a>
+      <a class="pill ok" href="/youtube.html" style="text-decoration:none;">YT Automation</a>
+      <button class="btn tiny primary" id="reindexBtn">Index Notes</button>
+    </div>
+  </header>
+
+  <main class="grid">
+    <section class="card card-span" aria-labelledby="sec-ask">
+      <div class="card-head">
+        <h2 id="sec-ask">Ask or Quiz Your Local Docs</h2>
+        <div class="controls-row">
+          <select id="folderSelect" class="mini-select" aria-label="Filter folder">
+            <option value="ALL">All Folders</option>
+          </select>
+          <select id="modeSelect" class="mini-select" aria-label="Study mode">
+            <option value="qa">Mode: Ask Notes</option>
+            <option value="quiz">Mode: Quiz Me (3 Qs)</option>
+          </select>
+          <select id="modelSelect" class="mini-select" aria-label="Local model">
+            <option value="qwen2.5:latest">qwen2.5:latest</option>
+          </select>
+        </div>
+      </div>
+
+      <form id="askForm" class="drop-form">
+        <label for="questionInput" class="sr-only">Ask a question or pick a topic to quiz</label>
+        <textarea
+          id="questionInput"
+          rows="2"
+          placeholder="Ask about your RHCSA, AWS, Cert guides, or YouTube channel blueprint…"
+        ></textarea>
+        <div class="drop-buttons">
+          <button type="submit" class="btn primary" id="askBtn">Ask Notes</button>
+          <button type="button" class="btn danger hidden" id="stopBtn">Stop</button>
+          <button type="button" class="btn" data-sample="Quiz me on key AWS or cloud concepts from my notes.">Quick Cloud Quiz</button>
+          <button type="button" class="btn" data-sample="Summarize my YouTube channel blueprint and audio pipeline.">YouTube Blueprint</button>
+        </div>
+      </form>
+    </section>
+
+    <section class="card card-span hidden" id="answerCard" aria-labelledby="sec-ans">
+      <div class="card-head">
+        <h2 id="sec-ans">Grounded Answer</h2>
+        <span class="muted mono" id="ansSpeed">Streaming…</span>
+      </div>
+      <div class="sources-row" id="sourcesRow"></div>
+      <div class="answer-body" id="answerBody"></div>
+    </section>
+  </main>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <script src="/notes.js" type="module"></script>
+</body>
+</html>

@@ -1,0 +1,29 @@
+# Binary installers & executables
+*.exe
+*.msi
+
+# Runtime & generated Command Center data
+command-center/data/server.pid
+command-center/data/rag-index.json
+command-center/data/drops.json
+command-center/data/files/
+command-center/data/notes/
+*.pid
+*.log
+*.tmp
+
+# Machine-local SSH keys & secrets
+chromebook/chromebook.pub
+*.pub
+*.key
+*.pem
+.env
+.env.*
+
+# Node, Editor & OS files
+node_modules/
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+Desktop.ini

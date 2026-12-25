@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#090b10" />
+  <title>CHAMPC · RTX 4080 Local AI</title>
+  <link rel="manifest" href="/manifest.json" />
+  <link rel="stylesheet" href="/styles.css" />
+  <link rel="stylesheet" href="/ai.css" />
+</head>
+<body class="ai-body">
+  <header class="topbar">
+    <div class="brand">
+      <span class="status-dot online" aria-hidden="true"></span>
+      <div>
+        <h1>RTX 4080 Local AI</h1>
+        <p class="subtitle" id="vramStatus">Checking Ollama VRAM…</p>
+      </div>
+    </div>
+    <div class="topbar-badges">
+      <a class="pill" href="/" style="text-decoration:none;">&larr; Command</a>
+      <a class="pill" href="/launcher.html" style="text-decoration:none;">Launcher</a>
+      <a class="pill" href="/media.html" style="text-decoration:none;">Files &amp; Media</a>
+      <button class="btn tiny" id="unloadBtn" title="Free RTX 4080 VRAM before gaming">Unload VRAM</button>
+      <button class="btn tiny" id="newChatBtn">New Chat</button>
+    </div>
+  </header>
+
+  <div class="model-bar">
+    <label for="modelSelect" class="sr-only">Local Ollama Model</label>
+    <select id="modelSelect" class="model-select">
+      <option value="">Loading local models…</option>
+    </select>
+    <span class="muted mono" id="tokenSpeed">Private · 0 cloud calls</span>
+  </div>
+
+  <main class="chat-feed" id="chatFeed" aria-live="polite"></main>
+
+  <form class="composer" id="chatForm">
+    <label for="promptInput" class="sr-only">Message local AI</label>
+    <textarea
+      id="promptInput"
+      rows="1"
+      placeholder="Ask your RTX 4080 anything…"
+      enterkeyhint="send"
+    ></textarea>
+    <button type="submit" class="btn primary send-btn" id="sendBtn">Send</button>
+    <button type="button" class="btn danger send-btn hidden" id="stopBtn">Stop</button>
+  </form>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <script src="/ai.js" type="module"></script>
+</body>
+</html>

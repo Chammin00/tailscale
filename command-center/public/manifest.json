@@ -1,0 +1,8 @@
+{
+  "name": "CHAMPC Tailnet Command Center",
+  "short_name": "CHAMPC Hub",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#090b10",
+  "theme_color": "#090b10"
+}

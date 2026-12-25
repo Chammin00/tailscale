@@ -1,0 +1,133 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#090b10" />
+  <title>CHAMPC · Tailnet Command Center</title>
+  <link rel="manifest" href="/manifest.json" />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="status-dot" id="liveDot" aria-hidden="true"></span>
+      <div>
+        <h1 id="hostTitle">CHAMPC</h1>
+        <p class="subtitle" id="hostMeta">Connecting to Tailnet…</p>
+      </div>
+    </div>
+    <div class="topbar-badges">
+      <a class="pill ok" href="/launcher.html" style="text-decoration:none;">Launcher</a>
+      <a class="pill ok" href="/ai.html" style="text-decoration:none;">Local AI</a>
+      <a class="pill ok" href="/notes.html" style="text-decoration:none;">Notes AI</a>
+      <a class="pill ok" href="/media.html" style="text-decoration:none;">Files &amp; Media</a>
+      <a class="pill ok" href="/youtube.html" style="text-decoration:none;">YT Automation</a>
+      <span class="pill" id="sunshineBadge">Sunshine · …</span>
+      <span class="pill mono" id="uptimeBadge">--:--</span>
+    </div>
+  </header>
+
+  <main class="grid">
+    <!-- Live Hardware Telemetry -->
+    <section class="card" aria-labelledby="sec-telemetry">
+      <div class="card-head">
+        <h2 id="sec-telemetry">Hardware Telemetry</h2>
+        <span class="muted mono" id="gpuName">Detecting GPU…</span>
+      </div>
+
+      <div class="metrics">
+        <div class="metric">
+          <div class="metric-row">
+            <span class="label">CPU</span>
+            <span class="val mono" id="cpuVal">--%</span>
+          </div>
+          <div class="bar"><div class="bar-fill cyan" id="cpuBar"></div></div>
+          <span class="hint mono" id="cpuMeta">-- cores</span>
+        </div>
+
+        <div class="metric">
+          <div class="metric-row">
+            <span class="label">RTX GPU</span>
+            <span class="val mono" id="gpuVal">--%</span>
+          </div>
+          <div class="bar"><div class="bar-fill emerald" id="gpuBar"></div></div>
+          <span class="hint mono" id="gpuMeta">-- °C · -- / -- MB VRAM</span>
+        </div>
+
+        <div class="metric">
+          <div class="metric-row">
+            <span class="label">Memory</span>
+            <span class="val mono" id="ramVal">--%</span>
+          </div>
+          <div class="bar"><div class="bar-fill amber" id="ramBar"></div></div>
+          <span class="hint mono" id="ramMeta">-- / -- GB</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- 1-Tap PC & Streaming Controls -->
+    <section class="card" aria-labelledby="sec-controls">
+      <div class="card-head">
+        <h2 id="sec-controls">Remote Controls</h2>
+        <span class="muted">1-Tap PC Actions</span>
+      </div>
+
+      <div class="action-grid">
+        <button class="btn primary" data-action="launch-steam-bp">Steam Big Picture</button>
+        <button class="btn" data-action="monitor-off">Turn Off Monitor</button>
+        <button class="btn" data-action="hide-overlays">Hide Overlays</button>
+        <button class="btn danger" data-action="lock">Lock PC</button>
+      </div>
+
+      <div class="subhead">Media &amp; Volume</div>
+      <div class="media-row">
+        <button class="btn compact" data-action="vol-down" aria-label="Volume Down">Vol −</button>
+        <button class="btn compact" data-action="vol-mute" aria-label="Mute">Mute</button>
+        <button class="btn compact" data-action="vol-up" aria-label="Volume Up">Vol +</button>
+        <button class="btn compact" data-action="media-playpause" aria-label="Play or Pause">Play / Pause</button>
+        <button class="btn compact" data-action="media-next" aria-label="Next Track">Next</button>
+      </div>
+    </section>
+
+    <!-- Clipboard & Link Drop -->
+    <section class="card card-span" aria-labelledby="sec-drop">
+      <div class="card-head">
+        <h2 id="sec-drop">Clipboard &amp; Link Drop</h2>
+        <div class="inline-actions">
+          <button class="btn tiny" id="pullClipBtn">Pull PC Clipboard</button>
+        </div>
+      </div>
+
+      <form id="dropForm" class="drop-form">
+        <label for="dropInput" class="sr-only">Note, link, or clipboard text</label>
+        <textarea
+          id="dropInput"
+          rows="2"
+          placeholder="Paste a URL, snippet, or note to send between Z Fold 6 and CHAMPC…"
+        ></textarea>
+        <div class="drop-buttons">
+          <button type="submit" class="btn primary">Save Drop</button>
+          <button type="button" class="btn" id="pushClipBtn">Send to PC Clipboard</button>
+          <button type="button" class="btn" id="openUrlBtn">Open URL on PC</button>
+        </div>
+      </form>
+
+      <ul class="drop-list" id="dropList" aria-live="polite"></ul>
+    </section>
+
+    <!-- Tailnet Devices -->
+    <section class="card card-span" aria-labelledby="sec-peers">
+      <div class="card-head">
+        <h2 id="sec-peers">Tailnet Devices</h2>
+        <span class="muted mono" id="peerCount">-- peers</span>
+      </div>
+      <div class="peer-list" id="peerList"></div>
+    </section>
+  </main>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <script src="/app.js" type="module"></script>
+</body>
+</html>
