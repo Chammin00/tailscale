@@ -1,12 +1,15 @@
-<!DOCTYPE html>
-<html lang="en">
+﻿<!DOCTYPE html>
+<html data-dash-theme="nocturne" lang="en">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <meta name="theme-color" content="#090b10" />
+  <meta name="theme-color" content="#0A0C11" />
   <title>CHAMPC · Tailnet Command Center</title>
   <link rel="manifest" href="/manifest.json" />
   <link rel="stylesheet" href="/styles.css" />
+  <!-- Chase Studio: Nocturne Atelier + Spatial Glass -->
+  <link rel="stylesheet" href="/nocturne-spatial-glass.css" />
+  <script src="/nocturne-spatial-glass.js" defer></script>
 </head>
 <body>
   <header class="topbar">
@@ -23,6 +26,7 @@
       <a class="pill ok" href="/notes.html" style="text-decoration:none;">Notes AI</a>
       <a class="pill ok" href="/media.html" style="text-decoration:none;">Files &amp; Media</a>
       <a class="pill ok" href="/youtube.html" style="text-decoration:none;">YT Automation</a>
+      <a class="pill ok" href="/ops.html" style="text-decoration:none;">Ops &amp; Doctor</a>
       <span class="pill" id="sunshineBadge">Sunshine · …</span>
       <span class="pill mono" id="uptimeBadge">--:--</span>
     </div>
@@ -43,6 +47,7 @@
             <span class="val mono" id="cpuVal">--%</span>
           </div>
           <div class="bar"><div class="bar-fill cyan" id="cpuBar"></div></div>
+          <svg class="mini-spark" id="cpuSpark" viewBox="0 0 180 28" preserveAspectRatio="none" aria-hidden="true"></svg>
           <span class="hint mono" id="cpuMeta">-- cores</span>
         </div>
 
@@ -52,6 +57,7 @@
             <span class="val mono" id="gpuVal">--%</span>
           </div>
           <div class="bar"><div class="bar-fill emerald" id="gpuBar"></div></div>
+          <svg class="mini-spark" id="gpuSpark" viewBox="0 0 180 28" preserveAspectRatio="none" aria-hidden="true"></svg>
           <span class="hint mono" id="gpuMeta">-- °C · -- / -- MB VRAM</span>
         </div>
 
@@ -61,6 +67,7 @@
             <span class="val mono" id="ramVal">--%</span>
           </div>
           <div class="bar"><div class="bar-fill amber" id="ramBar"></div></div>
+          <svg class="mini-spark" id="ramSpark" viewBox="0 0 180 28" preserveAspectRatio="none" aria-hidden="true"></svg>
           <span class="hint mono" id="ramMeta">-- / -- GB</span>
         </div>
       </div>
@@ -100,6 +107,7 @@
         <div class="inline-actions">
           <span class="pill" id="awayModeBadge">Power · …</span>
           <span class="pill" id="duoStatusBadge">Duo · …</span>
+          <button class="btn tiny mono" id="copyMacBtn" type="button" title="Copy CHAMPC MAC address">MAC · …</button>
           <button class="btn tiny" id="netModeToggleBtn" type="button">Route: Tailscale</button>
           <button class="btn tiny primary" data-action="toggle-away-mode" type="button">Toggle Away Mode</button>
           <button class="btn tiny" id="refreshStreamBtn" type="button">Refresh</button>
