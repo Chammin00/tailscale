@@ -294,6 +294,11 @@ function renderStreamingHub() {
 
   const hostIp = streamRouteMode === 'tailscale' ? data.tailscaleIp : data.lanIp;
   $('netModeToggleBtn').textContent = streamRouteMode === 'tailscale' ? 'Route: Tailscale' : 'Route: Home Wi-Fi';
+  const macBtn = $('copyMacBtn');
+  if (macBtn) {
+    macBtn.textContent = data.macAddress ? `MAC ${data.macAddress}` : 'MAC · N/A';
+    macBtn.disabled = !data.macAddress;
+  }
   $('streamSummaryMeta').textContent = `Host ${hostIp} · Tap Copy to paste into Moonlight / Artemis`;
 
   const list = $('streamSessionList');
@@ -334,6 +339,18 @@ function renderStreamingHub() {
   });
 }
 
+$('copyMacBtn')?.addEventListener('click', async () => {
+  const mac = streamHubData?.macAddress || '';
+  if (!mac) return;
+  try {
+    await navigator.clipboard.writeText(mac);
+    showToast(`Copied CHAMPC MAC (${mac}).`);
+  } catch {
+    $('dropInput').value = mac;
+    showToast(`Loaded MAC ${mac} into input box.`);
+  }
+});
+
 $('netModeToggleBtn')?.addEventListener('click', () => {
   streamRouteMode = streamRouteMode === 'tailscale' ? 'lan' : 'tailscale';
   renderStreamingHub();
@@ -344,8 +361,36 @@ $('refreshStreamBtn')?.addEventListener('click', async () => {
   showToast('Streaming hub refreshed.');
 });
 
+function renderMiniSpark(svgEl, values, color, fill) {
+  if (!svgEl) return;
+  const clean = values.map((v) => (typeof v === 'number' && !Number.isNaN(v) ? Math.max(0, Math.min(100, v)) : 0));
+  if (clean.length < 2) return;
+  const w = 180;
+  const h = 28;
+  const step = w / (clean.length - 1);
+  const pts = clean.map((v, i) => `${(i * step).toFixed(1)},${(h - 2 - (v / 100) * (h - 4)).toFixed(1)}`).join(' ');
+  svgEl.innerHTML = `<polygon points="0,${h} ${pts} ${w},${h}" fill="${fill}" /><polyline points="${pts}" fill="none" stroke="${color}" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />`;
+}
+
+async function fetchTelemetryHistory() {
+  try {
+    const res = await fetch('/api/telemetry/history', { cache: 'no-store' });
+    if (!res.ok) return;
+    const data = await res.json();
+    const pts = data.points || [];
+    if (pts.length < 2) return;
+    renderMiniSpark($('cpuSpark'), pts.map((p) => p.cpuPct), '#22d3ee', 'rgba(34, 211, 238, 0.12)');
+    renderMiniSpark($('gpuSpark'), pts.map((p) => p.gpuPct ?? 0), '#34d399', 'rgba(52, 211, 153, 0.12)');
+    renderMiniSpark($('ramSpark'), pts.map((p) => p.ramPct), '#f59e0b', 'rgba(245, 158, 11, 0.12)');
+  } catch {
+    // Ignore transient errors
+  }
+}
+
 fetchTelemetry();
+fetchTelemetryHistory();
 fetchDrops();
 fetchStreamingHub();
 setInterval(fetchTelemetry, 3000);
+setInterval(fetchTelemetryHistory, 4000);
 setInterval(() => fetchStreamingHub(false), 12000);

@@ -130,6 +130,34 @@
       </div>
       <div class="cmd-list" id="chromebookCmdList"></div>
     </section>
+
+    <!-- Per-Device Moonlight / Apollo Streaming Profiles -->
+    <section class="card card-span" aria-labelledby="sec-profiles">
+      <div class="card-head">
+        <div>
+          <h2 id="sec-profiles">Moonlight / Apollo Device Profiles</h2>
+          <span class="muted" id="activeProfileMeta">Loading presets…</span>
+        </div>
+        <span class="pill ok mono" id="activeProfileBadge">Preset · …</span>
+      </div>
+      <div class="profile-grid" id="profileGrid"></div>
+    </section>
+
+    <!-- Tailscale Streaming Benchmark & History -->
+    <section class="card card-span" aria-labelledby="sec-benchmark">
+      <div class="card-head">
+        <div>
+          <h2 id="sec-benchmark">Tailscale Streaming Benchmark</h2>
+          <span class="muted">Measure direct vs. DERP route, latency, and jitter to any Tailnet peer</span>
+        </div>
+        <form id="benchForm" class="inline-actions">
+          <label for="benchPeerSelect" class="sr-only">Tailnet peer to benchmark</label>
+          <select id="benchPeerSelect" class="select-input mono"></select>
+          <button type="submit" class="btn tiny primary" id="runBenchBtn">Run Benchmark</button>
+        </form>
+      </div>
+      <div class="bench-list" id="benchList"></div>
+    </section>
   </main>
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>

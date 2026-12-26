@@ -1,4 +1,5 @@
 import http from 'node:http';
+import dgram from 'node:dgram';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
@@ -7,9 +8,12 @@ import { fileURLToPath } from 'node:url';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+const TAILSCALE_ROOT = path.resolve(__dirname, '..');
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const DATA_DIR = path.join(__dirname, 'data');
 const DROPS_FILE = path.join(DATA_DIR, 'drops.json');
+const STREAM_PROFILES_FILE = path.join(DATA_DIR, 'stream-profiles.json');
+const STREAM_BENCHMARKS_FILE = path.join(DATA_DIR, 'stream-benchmarks.json');
 const FILES_DIR = path.join(DATA_DIR, 'files');
 const NOTES_DIR = path.join(DATA_DIR, 'notes');
 const RAG_INDEX_FILE = path.join(DATA_DIR, 'rag-index.json');
@@ -30,13 +34,164 @@ const DEFAULT_RAG_FOLDERS = [
 ];
 
 const HOST = process.env.HOST || '127.0.0.1';
-const PORT = Number(process.env.PORT || 8080);
+const PORT = Number(process.env.PORT || 8085);
 
 fs.mkdirSync(DATA_DIR, { recursive: true });
 fs.mkdirSync(FILES_DIR, { recursive: true });
 fs.mkdirSync(NOTES_DIR, { recursive: true });
 if (!fs.existsSync(DROPS_FILE)) {
   fs.writeFileSync(DROPS_FILE, '[]', 'utf8');
+}
+
+const DEFAULT_STREAM_PROFILES = [
+  {
+    id: 'rog-ally',
+    name: 'ROG Ally (1080p · 120Hz)',
+    device: 'ROG Ally',
+    resolution: '1920x1080',
+    fps: 120,
+    bitrateMbps: 35,
+    codec: 'HEVC / AV1',
+    hdr: true,
+    notes: 'Best for home Wi-Fi or direct Tailscale with VRR/120Hz.',
+  },
+  {
+    id: 'z-fold-6',
+    name: 'Galaxy Z Fold 6 (Unfolded · 120Hz)',
+    device: 'Z Fold 6 / Z Fold 3',
+    resolution: '2160x1856',
+    fps: 120,
+    bitrateMbps: 30,
+    codec: 'HEVC',
+    hdr: true,
+    notes: 'Custom aspect ratio for unfolded inner display with controller.',
+  },
+  {
+    id: 'chromebook',
+    name: 'Chromebook (1080p · 60Hz)',
+    device: 'Chromebook',
+    resolution: '1920x1080',
+    fps: 60,
+    bitrateMbps: 20,
+    codec: 'H.264 / HEVC',
+    hdr: false,
+    notes: 'Balanced bandwidth for remote work & casual gaming over Tailscale.',
+  },
+  {
+    id: 'away-cellular',
+    name: 'Away / Cellular Saver (720p · 60Hz)',
+    device: 'Any Mobile (5G / DERP)',
+    resolution: '1280x720',
+    fps: 60,
+    bitrateMbps: 10,
+    codec: 'HEVC',
+    hdr: false,
+    notes: 'Resilient preset when routed through Tailscale DERP or hotel Wi-Fi.',
+  },
+];
+
+function loadStreamProfilesState() {
+  try {
+    if (fs.existsSync(STREAM_PROFILES_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(STREAM_PROFILES_FILE, 'utf8'));
+      if (parsed && Array.isArray(parsed.profiles) && parsed.profiles.length) {
+        return {
+          activeId: parsed.activeId || parsed.profiles[0].id,
+          profiles: parsed.profiles,
+        };
+      }
+    }
+  } catch {
+    // Fallback to defaults
+  }
+  return { activeId: DEFAULT_STREAM_PROFILES[0].id, profiles: DEFAULT_STREAM_PROFILES };
+}
+
+function saveStreamProfilesState(state) {
+  fs.writeFileSync(STREAM_PROFILES_FILE, JSON.stringify(state, null, 2), 'utf8');
+}
+
+function loadStreamBenchmarks() {
+  try {
+    if (fs.existsSync(STREAM_BENCHMARKS_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(STREAM_BENCHMARKS_FILE, 'utf8'));
+      return Array.isArray(parsed) ? parsed : [];
+    }
+  } catch {
+    // Fallback to empty list
+  }
+  return [];
+}
+
+function saveStreamBenchmarks(list) {
+  fs.writeFileSync(STREAM_BENCHMARKS_FILE, JSON.stringify(list.slice(0, 30), null, 2), 'utf8');
+}
+
+function parseTailscalePingOutput(peer, rawOutput) {
+  const lines = String(rawOutput || '').split(/\r?\n/).filter(Boolean);
+  const latencies = [];
+  let route = 'Unreachable';
+  let directCount = 0;
+  let derpRegion = '';
+
+  for (const line of lines) {
+    const msMatch = line.match(/in\s+([\d.]+)\s*ms/i);
+    if (msMatch) {
+      latencies.push(Number(msMatch[1]));
+    }
+    const derpMatch = line.match(/via\s+DERP\(([^)]+)\)/i);
+    if (derpMatch) {
+      derpRegion = derpMatch[1];
+    } else if (/via\s+\d+\.\d+\.\d+\.\d+:\d+/i.test(line) || /via\s+\[[^\]]+\]:\d+/i.test(line)) {
+      directCount++;
+    }
+  }
+
+  if (directCount > 0) {
+    route = 'Direct';
+  } else if (derpRegion) {
+    route = `DERP (${derpRegion})`;
+  } else if (latencies.length > 0) {
+    route = 'Tailnet';
+  }
+
+  const received = latencies.length;
+  const minMs = received ? Number(Math.min(...latencies).toFixed(1)) : null;
+  const maxMs = received ? Number(Math.max(...latencies).toFixed(1)) : null;
+  const avgMs = received ? Number((latencies.reduce((a, b) => a + b, 0) / received).toFixed(1)) : null;
+  const jitterMs = received >= 2 ? Number((maxMs - minMs).toFixed(1)) : 0;
+
+  let grade = 'F';
+  let verdict = 'Unreachable';
+  if (received > 0) {
+    if (route === 'Direct' && avgMs <= 20 && jitterMs <= 10) {
+      grade = 'A';
+      verdict = 'Ultra-Low Latency Direct (120 FPS Ready)';
+    } else if (avgMs <= 45 && jitterMs <= 20) {
+      grade = 'B';
+      verdict = route === 'Direct' ? 'Good Direct Stream (60-120 FPS)' : 'Good Relayed Stream (60 FPS)';
+    } else if (avgMs <= 90) {
+      grade = 'C';
+      verdict = 'Playable · Use Cellular Saver Preset';
+    } else {
+      grade = 'D';
+      verdict = 'High Latency · Expect Input Lag';
+    }
+  }
+
+  return {
+    id: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+    peer,
+    timestamp: new Date().toISOString(),
+    received,
+    minMs,
+    avgMs,
+    maxMs,
+    jitterMs,
+    route,
+    grade,
+    verdict,
+  };
 }
 
 const MIME_TYPES = {
@@ -547,9 +702,31 @@ function runPowerShell(script, timeoutMs = 8000) {
   );
 }
 
-// Accurate CPU % sampler using os.cpus() tick deltas
+// Accurate CPU % sampler using os.cpus() tick deltas + 60-point telemetry ring buffer
 let prevCpuSample = sampleCpuTicks();
 let latestCpuPct = 0;
+const TELEMETRY_HISTORY_MAX = 60;
+const telemetryHistory = [];
+
+function recordTelemetryPoint() {
+  const totalMem = os.totalmem();
+  const freeMem = os.freemem();
+  const ramPct = totalMem > 0 ? Math.round(((totalMem - freeMem) / totalMem) * 100) : 0;
+  const gpu = gpuCache.data;
+  const vramPct =
+    gpu && gpu.vramTotalMb > 0 ? Math.round((gpu.vramUsedMb / gpu.vramTotalMb) * 100) : null;
+  telemetryHistory.push({
+    ts: Date.now(),
+    cpuPct: latestCpuPct,
+    ramPct,
+    gpuPct: gpu ? gpu.utilPct : null,
+    gpuTempC: gpu ? gpu.tempC : null,
+    vramPct,
+  });
+  if (telemetryHistory.length > TELEMETRY_HISTORY_MAX) {
+    telemetryHistory.shift();
+  }
+}
 
 function sampleCpuTicks() {
   const cpus = os.cpus();
@@ -570,7 +747,371 @@ setInterval(() => {
   if (totalDiff > 0) {
     latestCpuPct = Math.max(0, Math.min(100, Math.round((1 - idleDiff / totalDiff) * 100)));
   }
+  recordTelemetryPoint();
 }, 2000).unref();
+
+// Tailscale Ops Task Runner
+let activeOpsJob = null;
+let lastOpsJob = {
+  id: null,
+  name: 'Idle',
+  running: false,
+  exitCode: null,
+  startedAt: null,
+  finishedAt: null,
+  logs: [],
+};
+
+const OPS_TASKS = {
+  'sync-steam': {
+    label: 'Sync Steam Games to Sunshine',
+    description: 'Scans Steam libraries and updates Sunshine/Apollo app entries.',
+    script: 'Sync-SunshineSteamGames.ps1',
+  },
+  'sync-xbox': {
+    label: 'Sync Xbox Games to Sunshine',
+    description: 'Scans Xbox / Game Pass installs and updates Sunshine/Apollo app entries.',
+    script: 'Sync-SunshineXboxGames.ps1',
+  },
+  'sync-devices': {
+    label: 'Sync Tailscale Devices & Bundle',
+    description: 'Syncs Tailscale peers and exports Antigravity config bundle.',
+    script: 'Sync-TailscaleDevices.ps1',
+  },
+  'test-streaming': {
+    label: 'Test Tailscale Streaming',
+    description: 'Runs end-to-end streaming port, firewall, and Tailscale diagnostics.',
+    script: 'Test-TailscaleStreaming.ps1',
+  },
+  'doctor-cli': {
+    label: 'Run PowerShell Doctor Audit',
+    description: 'Executes Invoke-TailscaleDoctor.ps1 and streams structured audit output.',
+    script: 'Invoke-TailscaleDoctor.ps1',
+  },
+};
+
+function startOpsTask(taskId) {
+  if (activeOpsJob) {
+    return { ok: false, message: `Ops job "${lastOpsJob.name}" is already running.` };
+  }
+  const spec = OPS_TASKS[taskId];
+  if (!spec) {
+    return { ok: false, message: `Unknown ops task: ${taskId}` };
+  }
+  const scriptPath = path.join(TAILSCALE_ROOT, spec.script);
+  if (!fs.existsSync(scriptPath)) {
+    return { ok: false, message: `Script not found: ${spec.script}` };
+  }
+
+  const jobState = {
+    id: taskId,
+    name: spec.label,
+    running: true,
+    exitCode: null,
+    startedAt: new Date().toISOString(),
+    finishedAt: null,
+    logs: [`[${new Date().toLocaleTimeString()}] Starting ${spec.label} (${spec.script})...`],
+  };
+  lastOpsJob = jobState;
+
+  const child = spawn(
+    'powershell.exe',
+    ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', scriptPath],
+    {
+      cwd: TAILSCALE_ROOT,
+      windowsHide: true,
+    },
+  );
+  activeOpsJob = child;
+
+  const appendLines = (chunk) => {
+    const lines = chunk.toString('utf8').split(/\r?\n/).filter((l) => l.length > 0);
+    for (const l of lines) {
+      jobState.logs.push(l);
+      if (jobState.logs.length > 180) jobState.logs.shift();
+    }
+  };
+
+  child.stdout.on('data', appendLines);
+  child.stderr.on('data', appendLines);
+  child.on('close', (code) => {
+    jobState.running = false;
+    jobState.exitCode = code;
+    jobState.finishedAt = new Date().toISOString();
+    jobState.logs.push(`[${new Date().toLocaleTimeString()}] Finished with exit code ${code}.`);
+    if (activeOpsJob === child) activeOpsJob = null;
+  });
+  child.on('error', (err) => {
+    jobState.running = false;
+    jobState.exitCode = -1;
+    jobState.finishedAt = new Date().toISOString();
+    jobState.logs.push(`[Error] ${err.message}`);
+    if (activeOpsJob === child) activeOpsJob = null;
+  });
+
+  return { ok: true, message: `Started ${spec.label}.`, job: jobState };
+}
+
+function sendWakeOnLan(macRaw, broadcast = '255.255.255.255', port = 9) {
+  const cleanMac = String(macRaw || '').trim().toUpperCase().replace(/-/g, ':');
+  if (!/^([0-9A-F]{2}:){5}[0-9A-F]{2}$/.test(cleanMac)) {
+    return Promise.resolve({ ok: false, message: 'Invalid MAC address. Expected format AA:BB:CC:DD:EE:FF.' });
+  }
+  const safePort = Number(port);
+  if (!Number.isInteger(safePort) || safePort < 1 || safePort > 65535) {
+    return Promise.resolve({ ok: false, message: 'Invalid UDP port (must be 1-65535).' });
+  }
+  const safeBroadcast = String(broadcast || '255.255.255.255').trim();
+  if (!/^\d{1,3}(\.\d{1,3}){3}$/.test(safeBroadcast)) {
+    return Promise.resolve({ ok: false, message: 'Invalid broadcast IPv4 address.' });
+  }
+
+  const macBytes = Buffer.from(cleanMac.split(':').map((hex) => parseInt(hex, 16)));
+  const packet = Buffer.alloc(6 + 16 * 6, 0xff);
+  for (let i = 0; i < 16; i++) {
+    macBytes.copy(packet, 6 + i * 6);
+  }
+
+  return new Promise((resolve) => {
+    const socket = dgram.createSocket('udp4');
+    socket.on('error', (err) => {
+      try {
+        socket.close();
+      } catch {
+        // Ignore close error
+      }
+      resolve({ ok: false, message: `WoL UDP error: ${err.message}` });
+    });
+    socket.bind(0, () => {
+      try {
+        socket.setBroadcast(true);
+        socket.send(packet, 0, packet.length, safePort, safeBroadcast, (err) => {
+          try {
+            socket.close();
+          } catch {
+            // Ignore close error
+          }
+          if (err) {
+            resolve({ ok: false, message: `Failed to send WoL packet: ${err.message}` });
+          } else {
+            resolve({
+              ok: true,
+              mac: cleanMac,
+              broadcast: safeBroadcast,
+              port: safePort,
+              message: `Sent Wake-on-LAN magic packet to ${cleanMac} via ${safeBroadcast}:${safePort}.`,
+            });
+          }
+        });
+      } catch (err) {
+        try {
+          socket.close();
+        } catch {
+          // Ignore close error
+        }
+        resolve({ ok: false, message: `WoL send failed: ${err.message}` });
+      }
+    });
+  });
+}
+
+let doctorCache = { ts: 0, data: null };
+
+async function runDoctorChecks(force = false) {
+  const now = Date.now();
+  if (!force && doctorCache.data && now - doctorCache.ts < 10000) {
+    return doctorCache.data;
+  }
+
+  const psDiag = `
+$sshd = Get-Service -Name 'sshd' -ErrorAction SilentlyContinue
+$sshListening = @(Get-NetTCPConnection -State Listen -LocalPort 22 -ErrorAction SilentlyContinue).Count -gt 0
+$fwSunshine = @(Get-NetFirewallRule -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -match 'Sunshine|Apollo|Moonlight' -and $_.Enabled -eq 'True' }).Count
+$drives = @(Get-PSDrive -PSProvider FileSystem -ErrorAction SilentlyContinue | Where-Object { $_.Name -in @('C','G') } | ForEach-Object {
+  $freeGb = if ($null -ne $_.Free) { [Math]::Round($_.Free / 1GB, 1) } else { $null }
+  $usedGb = if ($null -ne $_.Used) { [Math]::Round($_.Used / 1GB, 1) } else { $null }
+  [PSCustomObject]@{ name = $_.Name; freeGb = $freeGb; usedGb = $usedGb }
+})
+[PSCustomObject]@{
+  sshdStatus = if ($null -ne $sshd) { "$($sshd.Status)" } else { 'Not Installed' }
+  sshdStartType = if ($null -ne $sshd) { "$($sshd.StartType)" } else { 'None' }
+  sshListening = $sshListening
+  fwSunshineCount = $fwSunshine
+  drives = $drives
+} | ConvertTo-Json -Compress -Depth 4
+`;
+
+  const [tailnet, sunshine, streamingHub, psRes, ollamaRes] = await Promise.all([
+    getTailnetPeers(),
+    getSunshineStatus(),
+    getStreamingHubStatus(force),
+    runPowerShell(psDiag, 7000),
+    fetch('http://127.0.0.1:11434/api/tags', { signal: AbortSignal.timeout(2500) })
+      .then(async (r) => ({ ok: r.ok, data: r.ok ? await r.json() : null }))
+      .catch(() => ({ ok: false, data: null })),
+  ]);
+
+  let sys = {
+    sshdStatus: 'Unknown',
+    sshdStartType: 'Unknown',
+    sshListening: false,
+    fwSunshineCount: 0,
+    drives: [],
+  };
+  if (psRes.ok && psRes.stdout) {
+    try {
+      sys = { ...sys, ...JSON.parse(psRes.stdout) };
+    } catch {
+      // Keep defaults
+    }
+  }
+
+  const checks = [];
+
+  // 1. Tailscale daemon & peers
+  const self = tailnet?.self;
+  const peers = tailnet?.peers || [];
+  const onlinePeers = peers.filter((p) => p.online);
+  const directPeers = onlinePeers.filter((p) => Boolean(p.curAddr));
+  const relayedPeers = onlinePeers.filter((p) => !p.curAddr && Boolean(p.relay));
+  checks.push({
+    id: 'tailscale-mesh',
+    category: 'Network',
+    title: 'Tailscale Daemon & Mesh',
+    status: self?.ip ? 'pass' : 'fail',
+    detail: self?.ip
+      ? `${self.name} (${self.ip}) · ${onlinePeers.length}/${peers.length} peers online (${directPeers.length} direct, ${relayedPeers.length} DERP)`
+      : 'Tailscale CLI did not return an active self IP.',
+    fixHint: self?.ip ? '' : 'Start Tailscale on Windows or run `tailscale up`.',
+  });
+
+  // 2. OpenSSH Server & Chromebook key
+  const chromebookPubPath = path.join(TAILSCALE_ROOT, 'chromebook', 'chromebook.pub');
+  const hasChromebookPub = fs.existsSync(chromebookPubPath);
+  let sshStatus = 'fail';
+  if (sys.sshdStatus === 'Running' && sys.sshListening) {
+    sshStatus = hasChromebookPub ? 'pass' : 'warn';
+  } else if (sys.sshdStatus === 'Running') {
+    sshStatus = 'warn';
+  }
+  checks.push({
+    id: 'openssh-chromebook',
+    category: 'Remote Access',
+    title: 'OpenSSH & Chromebook Key',
+    status: sshStatus,
+    detail: `sshd: ${sys.sshdStatus} (${sys.sshdStartType}) · Port 22: ${sys.sshListening ? 'Listening' : 'Closed'} · chromebook.pub: ${hasChromebookPub ? 'Present' : 'Missing'}`,
+    fixHint:
+      sshStatus === 'pass'
+        ? ''
+        : 'Run chromebook/setup-windows-ssh.ps1 and chromebook/add-chromebook-key.ps1 in Admin PowerShell.',
+  });
+
+  // 3. Sunshine / Apollo & Firewall
+  const liveSessions = (streamingHub?.sessions || []).filter((s) => s.listening).length;
+  const streamStatus = sunshine?.online && sys.fwSunshineCount > 0 ? 'pass' : sunshine?.online ? 'warn' : 'fail';
+  checks.push({
+    id: 'sunshine-streaming',
+    category: 'Streaming',
+    title: 'Sunshine / Apollo & Firewall',
+    status: streamStatus,
+    detail: `Host: ${sunshine?.online ? sunshine.state : 'Offline'} · ${liveSessions}/${(streamingHub?.sessions || []).length} sessions listening · ${sys.fwSunshineCount} firewall rule(s)`,
+    fixHint:
+      streamStatus === 'pass'
+        ? ''
+        : 'Start Sunshine/Apollo and run Enable-SunshineFirewall.ps1 as Administrator.',
+  });
+
+  // 4. Wake-on-LAN & Power Plan
+  const hasMac = Boolean(streamingHub?.macAddress);
+  checks.push({
+    id: 'wol-power',
+    category: 'Power',
+    title: 'Wake-on-LAN & Power Plan',
+    status: hasMac ? 'pass' : 'warn',
+    detail: `MAC: ${streamingHub?.macAddress || 'Unavailable'} (${streamingHub?.macAdapter || 'N/A'}) · Plan: ${streamingHub?.powerPlan || 'Unknown'}`,
+    fixHint: hasMac ? '' : 'Run Enable-WakeOnLan.ps1 to verify NIC Wake-on-LAN settings.',
+  });
+
+  // 5. Local AI (Ollama)
+  const modelCount = (ollamaRes.data?.models || []).length;
+  checks.push({
+    id: 'ollama-ai',
+    category: 'Local AI',
+    title: 'Ollama Inference Engine',
+    status: ollamaRes.ok ? 'pass' : 'warn',
+    detail: ollamaRes.ok
+      ? `Reachable on 127.0.0.1:11434 · ${modelCount} local model(s) installed`
+      : 'Ollama not reachable on 127.0.0.1:11434',
+    fixHint: ollamaRes.ok ? '' : 'Launch Ollama if you want Local AI and Notes RAG active.',
+  });
+
+  // 6. Storage Health
+  const driveList = Array.isArray(sys.drives) ? sys.drives : sys.drives ? [sys.drives] : [];
+  const lowDrive = driveList.find((d) => typeof d.freeGb === 'number' && d.freeGb < 25);
+  const driveSummary = driveList
+    .map((d) => `${d.name}: ${d.freeGb ?? '?'} GB free`)
+    .join(' · ');
+  checks.push({
+    id: 'storage-health',
+    category: 'System',
+    title: 'Disk Free Space (C: / G:)',
+    status: driveList.length === 0 ? 'warn' : lowDrive ? 'warn' : 'pass',
+    detail: driveSummary || 'Could not query drive free space.',
+    fixHint: lowDrive ? `Drive ${lowDrive.name}: is below 25 GB free.` : '',
+  });
+
+  // 7. Sync Bundle Freshness
+  const syncLogPath = path.join(TAILSCALE_ROOT, 'logs', 'sync-latest.md');
+  let syncStatus = 'warn';
+  let syncDetail = 'No logs/sync-latest.md found yet.';
+  if (fs.existsSync(syncLogPath)) {
+    try {
+      const st = fs.statSync(syncLogPath);
+      const ageHours = Math.round((Date.now() - st.mtimeMs) / 3600000);
+      syncStatus = ageHours <= 168 ? 'pass' : 'warn';
+      syncDetail = `Last sync ${ageHours < 1 ? '<1h' : `${ageHours}h`} ago (${new Date(st.mtimeMs).toLocaleString()})`;
+    } catch {
+      syncDetail = 'Unable to read sync log timestamp.';
+    }
+  }
+  checks.push({
+    id: 'sync-bundle',
+    category: 'Sync',
+    title: 'Tailscale Device & Config Sync',
+    status: syncStatus,
+    detail: syncDetail,
+    fixHint: syncStatus === 'pass' ? '' : 'Run Sync Tailscale Devices & Bundle from the Ops Runner below.',
+  });
+
+  const summary = {
+    pass: checks.filter((c) => c.status === 'pass').length,
+    warn: checks.filter((c) => c.status === 'warn').length,
+    fail: checks.filter((c) => c.status === 'fail').length,
+  };
+
+  const hostIp = self?.ip || streamingHub?.tailscaleIp || '100.82.93.43';
+  const user = os.userInfo().username || 'chase';
+
+  doctorCache = {
+    ts: now,
+    data: {
+      ok: true,
+      checkedAt: new Date().toISOString(),
+      summary,
+      checks,
+      chromebook: {
+        hostIp,
+        user,
+        sshCmd: `ssh ${user}@${hostIp}`,
+        aliasCmd: 'ssh champc',
+        tuiCmd: 'bash /mnt/chromeos/GoogleDrive/MyDrive/Antigravity/Projects/Tailscale/chromebook/champc-tui.sh',
+        tunnelCommandCenter: `ssh -L 8085:127.0.0.1:8085 champc`,
+        tunnelOllama: `ssh -L 11434:127.0.0.1:11434 champc`,
+      },
+    },
+  };
+  return doctorCache.data;
+}
 
 // Cached GPU, Tailscale, and Sunshine probes
 let gpuCache = { ts: 0, data: null };
@@ -676,6 +1217,11 @@ $duoStatus = if ($null -ne $duoSvc) { "$($duoSvc.Status)" } elseif ($duoInstalle
 $lanIp = @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue | Where-Object {
   $_.InterfaceAlias -notmatch 'Loopback|vEthernet|Tailscale|VMware' -and $_.IPAddress -notlike '169.254.*'
 } | Select-Object -ExpandProperty IPAddress | Select-Object -First 1)
+$activeAdapter = Get-NetAdapter -ErrorAction SilentlyContinue | Where-Object {
+  $_.Status -eq 'Up' -and $_.Name -notmatch 'VMware|Tailscale|vEthernet|Loopback'
+} | Select-Object -First 1
+$macAddress = if ($null -ne $activeAdapter -and $activeAdapter.MacAddress) { ($activeAdapter.MacAddress -replace '-', ':') } else { '' }
+$macAdapter = if ($null -ne $activeAdapter) { $activeAdapter.Name } else { '' }
 $listening = @(Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue | Where-Object {
   $_.LocalPort -in @(47989, 38000, 38100, 38200)
 } | Select-Object -ExpandProperty LocalPort -Unique)
@@ -691,6 +1237,8 @@ foreach ($n in $userNames) {
   duoInstalled = $duoInstalled
   duoStatus = $duoStatus
   lanIp = if ($lanIp.Count -gt 0) { $lanIp[0] } else { '' }
+  macAddress = $macAddress
+  macAdapter = $macAdapter
   listeningPorts = $listening
   accounts = $accounts
 } | ConvertTo-Json -Compress -Depth 4
@@ -708,6 +1256,8 @@ foreach ($n in $userNames) {
     duoInstalled: false,
     duoStatus: 'Not Installed',
     lanIp: '',
+    macAddress: '',
+    macAdapter: '',
     listeningPorts: [],
     accounts: { Chandler: false, Chance: false, Cham: false },
   };
@@ -776,6 +1326,8 @@ foreach ($n in $userNames) {
       duoStatus: info.duoStatus,
       lanIp,
       tailscaleIp,
+      macAddress: info.macAddress || '',
+      macAdapter: info.macAdapter || '',
       sessions,
     },
   };
@@ -947,6 +1499,96 @@ const server = http.createServer(async (req, res) => {
         sunshine,
         tailnet,
         timestamp: Date.now(),
+      });
+    }
+
+    if (req.method === 'GET' && pathname === '/api/telemetry/history') {
+      if (telemetryHistory.length === 0) recordTelemetryPoint();
+      return sendJson(res, 200, { ok: true, points: telemetryHistory });
+    }
+
+    if (req.method === 'GET' && pathname === '/api/ops/doctor') {
+      const force = urlObj.searchParams.get('refresh') === '1';
+      const report = await runDoctorChecks(force);
+      return sendJson(res, 200, report);
+    }
+
+    if (req.method === 'GET' && pathname === '/api/ops/tasks') {
+      const tasks = Object.entries(OPS_TASKS).map(([id, spec]) => ({
+        id,
+        label: spec.label,
+        description: spec.description,
+        script: spec.script,
+        exists: fs.existsSync(path.join(TAILSCALE_ROOT, spec.script)),
+      }));
+      return sendJson(res, 200, { ok: true, tasks, job: lastOpsJob });
+    }
+
+    if (req.method === 'POST' && pathname === '/api/ops/run') {
+      const body = await readJsonBody(req);
+      const result = startOpsTask(String(body.task || ''));
+      return sendJson(res, result.ok ? 200 : 400, result);
+    }
+
+    if (req.method === 'POST' && pathname === '/api/ops/stop') {
+      if (!activeOpsJob) return sendJson(res, 200, { ok: true, message: 'No ops job running.' });
+      try {
+        activeOpsJob.kill();
+      } catch {
+        // Ignore
+      }
+      return sendJson(res, 200, { ok: true, message: 'Stop signal sent to ops job.' });
+    }
+
+    if (req.method === 'POST' && pathname === '/api/ops/wol') {
+      const body = await readJsonBody(req);
+      const result = await sendWakeOnLan(body.mac, body.broadcast || '255.255.255.255', body.port || 9);
+      return sendJson(res, result.ok ? 200 : 400, result);
+    }
+
+    if (req.method === 'GET' && pathname === '/api/streaming/profiles') {
+      const state = loadStreamProfilesState();
+      return sendJson(res, 200, { ok: true, ...state });
+    }
+
+    if (req.method === 'POST' && pathname === '/api/streaming/profiles/select') {
+      const body = await readJsonBody(req);
+      const id = String(body.id || '').trim();
+      const state = loadStreamProfilesState();
+      const found = state.profiles.find((p) => p.id === id);
+      if (!found) {
+        return sendJson(res, 400, { ok: false, message: `Unknown streaming profile: ${id}` });
+      }
+      state.activeId = found.id;
+      saveStreamProfilesState(state);
+      return sendJson(res, 200, { ok: true, activeId: found.id, profile: found, message: `Active profile set to ${found.name}.` });
+    }
+
+    if (req.method === 'GET' && pathname === '/api/streaming/benchmarks') {
+      return sendJson(res, 200, { ok: true, benchmarks: loadStreamBenchmarks() });
+    }
+
+    if (req.method === 'POST' && pathname === '/api/streaming/benchmark') {
+      const body = await readJsonBody(req);
+      const peer = String(body.peer || '').trim();
+      const count = Math.max(2, Math.min(8, Number(body.count || 4)));
+      if (!/^[a-zA-Z0-9._-]{1,64}$/.test(peer)) {
+        return sendJson(res, 400, { ok: false, message: 'Invalid Tailscale peer name.' });
+      }
+      const pingRes = await runExec('tailscale', ['ping', '--c', String(count), peer], 12000);
+      const output = pingRes.stdout || pingRes.stderr || '';
+      const benchmark = parseTailscalePingOutput(peer, output);
+      const history = loadStreamBenchmarks();
+      history.unshift(benchmark);
+      saveStreamBenchmarks(history);
+      return sendJson(res, 200, {
+        ok: benchmark.received > 0,
+        benchmark,
+        benchmarks: history.slice(0, 30),
+        message:
+          benchmark.received > 0
+            ? `${peer}: Grade ${benchmark.grade} · ${benchmark.avgMs} ms avg (${benchmark.route})`
+            : `No pong received from ${peer}.`,
       });
     }
 
