@@ -253,6 +253,99 @@ $('openUrlBtn').addEventListener('click', async () => {
   showToast(data.message || 'Opened on PC.');
 });
 
+let streamHubData = null;
+let streamRouteMode = 'tailscale'; // 'tailscale' | 'lan'
+
+async function fetchStreamingHub(force = false) {
+  try {
+    const res = await fetch(`/api/streaming/status${force ? '?refresh=1' : ''}`, { cache: 'no-store' });
+    if (!res.ok) return;
+    streamHubData = await res.json();
+    renderStreamingHub();
+  } catch {
+    // Ignore transient errors
+  }
+}
+
+function renderStreamingHub() {
+  const data = streamHubData;
+  if (!data) return;
+
+  const awayBadge = $('awayModeBadge');
+  if (data.awayModeActive) {
+    awayBadge.textContent = 'Away Mode · ON';
+    awayBadge.className = 'pill ok';
+  } else {
+    awayBadge.textContent = `Plan · ${data.powerPlan || 'Normal'}`;
+    awayBadge.className = 'pill';
+  }
+
+  const duoBadge = $('duoStatusBadge');
+  if (data.duoStatus === 'Running') {
+    duoBadge.textContent = 'Duo · Running';
+    duoBadge.className = 'pill ok';
+  } else if (data.duoInstalled) {
+    duoBadge.textContent = `Duo · ${data.duoStatus}`;
+    duoBadge.className = 'pill warn';
+  } else {
+    duoBadge.textContent = 'Duo · Not Installed';
+    duoBadge.className = 'pill warn';
+  }
+
+  const hostIp = streamRouteMode === 'tailscale' ? data.tailscaleIp : data.lanIp;
+  $('netModeToggleBtn').textContent = streamRouteMode === 'tailscale' ? 'Route: Tailscale' : 'Route: Home Wi-Fi';
+  $('streamSummaryMeta').textContent = `Host ${hostIp} · Tap Copy to paste into Moonlight / Artemis`;
+
+  const list = $('streamSessionList');
+  list.innerHTML = (data.sessions || [])
+    .map((s) => {
+      const endpoint = s.port === 47989 ? hostIp : `${hostIp}:${s.port}`;
+      const dotClass = s.listening ? 'online' : s.accountReady ? '' : 'offline';
+      const stateLabel = s.listening ? 'Live' : s.accountReady ? 'Account Ready' : 'Run Setup';
+      const tagClass = s.listening ? 'live' : 'pending';
+      return `
+        <div class="peer">
+          <div class="peer-info">
+            <div class="peer-name">
+              <span class="status-dot ${dotClass}"></span>
+              <span>${escapeHtml(s.name)}</span>
+              <span class="session-tag ${tagClass}">${escapeHtml(stateLabel)}</span>
+            </div>
+            <div class="peer-sub mono">${escapeHtml(endpoint)} · ${escapeHtml(s.devices)}</div>
+          </div>
+          <button class="btn tiny primary" data-copy-endpoint="${escapeHtml(endpoint)}" data-session-name="${escapeHtml(s.name)}">Copy</button>
+        </div>
+      `;
+    })
+    .join('');
+
+  list.querySelectorAll('[data-copy-endpoint]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const ep = btn.getAttribute('data-copy-endpoint') || '';
+      const name = btn.getAttribute('data-session-name') || 'Session';
+      try {
+        await navigator.clipboard.writeText(ep);
+        showToast(`Copied ${name} (${ep}) for Moonlight.`);
+      } catch {
+        $('dropInput').value = ep;
+        showToast(`Loaded ${ep} into input box.`);
+      }
+    });
+  });
+}
+
+$('netModeToggleBtn')?.addEventListener('click', () => {
+  streamRouteMode = streamRouteMode === 'tailscale' ? 'lan' : 'tailscale';
+  renderStreamingHub();
+});
+
+$('refreshStreamBtn')?.addEventListener('click', async () => {
+  await fetchStreamingHub(true);
+  showToast('Streaming hub refreshed.');
+});
+
 fetchTelemetry();
 fetchDrops();
+fetchStreamingHub();
 setInterval(fetchTelemetry, 3000);
+setInterval(() => fetchStreamingHub(false), 12000);

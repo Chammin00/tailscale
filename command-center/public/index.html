@@ -90,6 +90,24 @@
       </div>
     </section>
 
+    <!-- Multi-Session Moonlight & Away Streaming Hub -->
+    <section class="card card-span" aria-labelledby="sec-streaming">
+      <div class="card-head">
+        <div>
+          <h2 id="sec-streaming">Multi-Session Moonlight &amp; Away Mode</h2>
+          <span class="muted" id="streamSummaryMeta">Loading DuoStream &amp; power plan…</span>
+        </div>
+        <div class="inline-actions">
+          <span class="pill" id="awayModeBadge">Power · …</span>
+          <span class="pill" id="duoStatusBadge">Duo · …</span>
+          <button class="btn tiny" id="netModeToggleBtn" type="button">Route: Tailscale</button>
+          <button class="btn tiny primary" data-action="toggle-away-mode" type="button">Toggle Away Mode</button>
+          <button class="btn tiny" id="refreshStreamBtn" type="button">Refresh</button>
+        </div>
+      </div>
+      <div class="peer-list" id="streamSessionList"></div>
+    </section>
+
     <!-- Clipboard & Link Drop -->
     <section class="card card-span" aria-labelledby="sec-drop">
       <div class="card-head">

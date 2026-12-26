@@ -415,6 +415,33 @@ body {
   min-width: 0;
 }
 
+.inline-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.session-tag {
+  font-size: 0.7rem;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface-alt);
+  color: var(--muted);
+}
+
+.session-tag.live {
+  border-color: rgba(52, 211, 153, 0.45);
+  color: var(--emerald);
+}
+
+.session-tag.pending {
+  border-color: rgba(245, 158, 11, 0.45);
+  color: var(--amber);
+}
+
 .peer-name {
   display: flex;
   align-items: center;

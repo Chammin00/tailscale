@@ -15,6 +15,7 @@ const NOTES_DIR = path.join(DATA_DIR, 'notes');
 const RAG_INDEX_FILE = path.join(DATA_DIR, 'rag-index.json');
 const VIDEOS_DIR = process.env.VIDEOS_DIR || path.join(os.homedir(), 'Videos');
 const PROJECTS_ROOT = 'G:\\My Drive\\Antigravity\\Projects';
+const ROG_ALLY_DIR = path.join(PROJECTS_ROOT, 'Rog Ally');
 const AUTOMATE_DIR = path.join(PROJECTS_ROOT, 'automate my day');
 const AUTOMATE_PY = path.join(AUTOMATE_DIR, '.venv', 'Scripts', 'python.exe');
 const YT_READY_DIR = path.join(AUTOMATE_DIR, 'modules', 'youtube', 'ready_for_upload');
@@ -657,6 +658,130 @@ async function getSunshineStatus() {
   return sunshineCache.data;
 }
 
+let streamingHubCache = { ts: 0, data: null };
+
+async function getStreamingHubStatus(force = false) {
+  const now = Date.now();
+  if (!force && streamingHubCache.data && now - streamingHubCache.ts < 8000) {
+    return streamingHubCache.data;
+  }
+
+  const ps = `
+$schemeOut = (& powercfg /getactivescheme) -join ' '
+$powerPlan = 'Unknown'
+if ($schemeOut -match '\\((.+)\\)') { $powerPlan = $Matches[1].Trim() }
+$duoSvc = Get-Service -Name '*Duo*' -ErrorAction SilentlyContinue | Select-Object -First 1
+$duoInstalled = (Test-Path 'C:\\Program Files\\Duo') -or ($null -ne $duoSvc)
+$duoStatus = if ($null -ne $duoSvc) { "$($duoSvc.Status)" } elseif ($duoInstalled) { 'Installed' } else { 'Not Installed' }
+$lanIp = @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue | Where-Object {
+  $_.InterfaceAlias -notmatch 'Loopback|vEthernet|Tailscale|VMware' -and $_.IPAddress -notlike '169.254.*'
+} | Select-Object -ExpandProperty IPAddress | Select-Object -First 1)
+$listening = @(Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue | Where-Object {
+  $_.LocalPort -in @(47989, 38000, 38100, 38200)
+} | Select-Object -ExpandProperty LocalPort -Unique)
+$userNames = @('Chandler', 'Chance', 'Cham')
+$accounts = @{}
+foreach ($n in $userNames) {
+  $u = Get-LocalUser -Name $n -ErrorAction SilentlyContinue
+  $accounts[$n] = ($null -ne $u -and $u.Enabled)
+}
+[PSCustomObject]@{
+  powerPlan = $powerPlan
+  awayModeActive = ($powerPlan -eq 'Away Remote Streaming')
+  duoInstalled = $duoInstalled
+  duoStatus = $duoStatus
+  lanIp = if ($lanIp.Count -gt 0) { $lanIp[0] } else { '' }
+  listeningPorts = $listening
+  accounts = $accounts
+} | ConvertTo-Json -Compress -Depth 4
+`;
+
+  const [psRes, tailnet, sunshine] = await Promise.all([
+    runPowerShell(ps, 6000),
+    getTailnetPeers(),
+    getSunshineStatus(),
+  ]);
+
+  let info = {
+    powerPlan: 'Unknown',
+    awayModeActive: false,
+    duoInstalled: false,
+    duoStatus: 'Not Installed',
+    lanIp: '',
+    listeningPorts: [],
+    accounts: { Chandler: false, Chance: false, Cham: false },
+  };
+  if (psRes.ok && psRes.stdout) {
+    try {
+      info = { ...info, ...JSON.parse(psRes.stdout) };
+    } catch {
+      // Keep defaults on parse error
+    }
+  }
+
+  const listeningSet = new Set((info.listeningPorts || []).map((p) => Number(p)));
+  const tailscaleIp = tailnet?.self?.ip || '100.82.93.43';
+  const lanIp = info.lanIp || '192.168.1.194';
+
+  const sessions = [
+    {
+      id: 'main',
+      name: 'Main (chase)',
+      account: 'chase',
+      port: 47989,
+      devices: 'All Devices (Lock-Screen Unlock)',
+      accountReady: true,
+      listening: Boolean(sunshine?.online) || listeningSet.has(47989),
+      engine: 'Sunshine',
+    },
+    {
+      id: 'chandler',
+      name: 'Chandler',
+      account: 'Chandler',
+      port: 38000,
+      devices: 'ROG Ally',
+      accountReady: Boolean(info.accounts?.Chandler),
+      listening: listeningSet.has(38000),
+      engine: 'DuoStream',
+    },
+    {
+      id: 'chance',
+      name: 'Chance',
+      account: 'Chance',
+      port: 38100,
+      devices: 'ROG Ally',
+      accountReady: Boolean(info.accounts?.Chance),
+      listening: listeningSet.has(38100),
+      engine: 'DuoStream',
+    },
+    {
+      id: 'cham',
+      name: 'Cham',
+      account: 'Cham',
+      port: 38200,
+      devices: 'Shared Ally, Z Fold 3, Z Fold 6',
+      accountReady: Boolean(info.accounts?.Cham),
+      listening: listeningSet.has(38200),
+      engine: 'DuoStream',
+    },
+  ];
+
+  streamingHubCache = {
+    ts: now,
+    data: {
+      ok: true,
+      powerPlan: info.powerPlan,
+      awayModeActive: Boolean(info.awayModeActive),
+      duoInstalled: Boolean(info.duoInstalled),
+      duoStatus: info.duoStatus,
+      lanIp,
+      tailscaleIp,
+      sessions,
+    },
+  };
+  return streamingHubCache.data;
+}
+
 function loadDrops() {
   try {
     const raw = fs.readFileSync(DROPS_FILE, 'utf8');
@@ -777,6 +902,15 @@ Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; pu
       await runPowerShell(`Start-Process -FilePath '${url.replace(/'/g, "''")}'`);
       return { ok: true, message: `Opened URL on ${os.hostname()}.` };
     }
+    case 'toggle-away-mode': {
+      const batPath = path.join(ROG_ALLY_DIR, 'TOGGLE-AWAY-STREAM-MODE.bat');
+      if (!fs.existsSync(batPath)) {
+        return { ok: false, message: 'TOGGLE-AWAY-STREAM-MODE.bat not found.' };
+      }
+      await runPowerShell(`Start-Process -FilePath 'cmd.exe' -ArgumentList '/c','"${batPath.replace(/'/g, "''")}"'`);
+      streamingHubCache.ts = 0;
+      return { ok: true, message: 'Triggered Away Stream Mode toggle on CHAMPC (approve UAC if prompted).' };
+    }
     default:
       return { ok: false, message: `Unknown action: ${action}` };
   }
@@ -814,6 +948,12 @@ const server = http.createServer(async (req, res) => {
         tailnet,
         timestamp: Date.now(),
       });
+    }
+
+    if (req.method === 'GET' && pathname === '/api/streaming/status') {
+      const force = urlObj.searchParams.get('refresh') === '1';
+      const data = await getStreamingHubStatus(force);
+      return sendJson(res, 200, data);
     }
 
     if (req.method === 'POST' && pathname === '/api/action') {
@@ -1063,6 +1203,8 @@ const server = http.createServer(async (req, res) => {
       const games = scanSteamGames();
       const quickApps = [
         { id: 'steam-bp', name: 'Steam Big Picture', category: 'Gaming' },
+        { id: 'xbox-app', name: 'Xbox App', category: 'Gaming' },
+        { id: 'emulation', name: 'Shared Emulation', category: 'Gaming' },
         { id: 'discord', name: 'Discord', category: 'Social' },
         { id: 'chrome', name: 'Google Chrome', category: 'Browser' },
         { id: 'explorer', name: 'File Explorer', category: 'System' },
@@ -1084,6 +1226,8 @@ const server = http.createServer(async (req, res) => {
       const quickId = String(body.quickId || '').trim();
       const quickMap = {
         'steam-bp': 'Start-Process "steam://open/bigpicture"',
+        'xbox-app': 'Start-Process "explorer.exe" "shell:AppsFolder\\Microsoft.GamingApp_8wekyb3d8bbwe!Microsoft.Xbox.App"',
+        emulation: 'Start-Process "explorer.exe" "C:\\Sync\\Emulation"',
         discord: 'Start-Process "$env:LOCALAPPDATA\\Discord\\Update.exe" -ArgumentList "--processStart Discord.exe"',
         chrome: 'Start-Process "chrome.exe"',
         explorer: 'Start-Process "explorer.exe"',
