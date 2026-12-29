@@ -1,0 +1,6 @@
+@echo off
+title CHAMPC All-in-One Streaming Upgrades
+echo Copying master upgrade script to local C: temp (so Admin UAC can always read it)...
+copy /Y "%~dp0Invoke-AllStreamingUpgrades.ps1" "%TEMP%\Invoke-AllStreamingUpgrades.ps1" >nul
+echo Requesting Administrator privileges...
+powershell -NoProfile -ExecutionPolicy Bypass -Command "Start-Process powershell -Verb RunAs -ArgumentList '-NoProfile -ExecutionPolicy Bypass -NoExit -File \"%TEMP%\Invoke-AllStreamingUpgrades.ps1\"'"

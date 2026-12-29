@@ -1463,6 +1463,209 @@ Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; pu
       streamingHubCache.ts = 0;
       return { ok: true, message: 'Triggered Away Stream Mode toggle on CHAMPC (approve UAC if prompted).' };
     }
+    case 'display-only-1': {
+      await runExec('DisplaySwitch.exe', ['/internal'], 5000);
+      return { ok: true, message: 'Switched Windows to Monitor 1 (Laptop) only.' };
+    }
+    case 'display-only-2': {
+      await runExec('DisplaySwitch.exe', ['/external'], 5000);
+      return { ok: true, message: 'Switched Windows to Monitor 2 (Ultrawide) only.' };
+    }
+    case 'display-extend': {
+      await runExec('DisplaySwitch.exe', ['/extend'], 5000);
+      return { ok: true, message: 'Restored Extended Dual Monitors (1 + 2).' };
+    }
+    case 'key-enter':
+    case 'key-esc':
+    case 'key-ctrl-v':
+    case 'key-paste-enter':
+    case 'key-alt-tab':
+    case 'key-alt-f4':
+    case 'key-win-d':
+    case 'audio-picker': {
+      const seqMap = {
+        'key-enter': { label: 'Enter', cmds: '[K]::Tap(0x0D)' },
+        'key-esc': { label: 'Esc', cmds: '[K]::Tap(0x1B)' },
+        'key-ctrl-v': { label: 'Ctrl+V', cmds: '[K]::Combo(0xA2, 0x56)' },
+        'key-paste-enter': { label: 'Paste + Enter', cmds: '[K]::Combo(0xA2, 0x56); Start-Sleep -Milliseconds 120; [K]::Tap(0x0D)' },
+        'key-alt-tab': { label: 'Alt+Tab', cmds: '[K]::Combo(0xA4, 0x09)' },
+        'key-alt-f4': { label: 'Alt+F4', cmds: '[K]::Combo(0xA4, 0x73)' },
+        'key-win-d': { label: 'Win+D', cmds: '[K]::Combo(0x5B, 0x44)' },
+        'audio-picker': { label: 'Audio Output Switcher (Win+Ctrl+V)', cmds: '[K]::Combo3(0x5B, 0xA2, 0x56)' },
+      };
+      const spec = seqMap[action];
+      const ps = `
+Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+using System.Threading;
+public class K {
+  [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
+  public static void Tap(byte vk) {
+    keybd_event(vk, 0, 0, UIntPtr.Zero);
+    Thread.Sleep(30);
+    keybd_event(vk, 0, 2, UIntPtr.Zero);
+  }
+  public static void Combo(byte mod, byte vk) {
+    keybd_event(mod, 0, 0, UIntPtr.Zero);
+    Thread.Sleep(25);
+    keybd_event(vk, 0, 0, UIntPtr.Zero);
+    Thread.Sleep(40);
+    keybd_event(vk, 0, 2, UIntPtr.Zero);
+    keybd_event(mod, 0, 2, UIntPtr.Zero);
+  }
+  public static void Combo3(byte m1, byte m2, byte vk) {
+    keybd_event(m1, 0, 0, UIntPtr.Zero);
+    keybd_event(m2, 0, 0, UIntPtr.Zero);
+    Thread.Sleep(25);
+    keybd_event(vk, 0, 0, UIntPtr.Zero);
+    Thread.Sleep(40);
+    keybd_event(vk, 0, 2, UIntPtr.Zero);
+    keybd_event(m2, 0, 2, UIntPtr.Zero);
+    keybd_event(m1, 0, 2, UIntPtr.Zero);
+  }
+}
+"@
+${spec.cmds}
+`;
+      await runPowerShell(ps, 5000);
+      return { ok: true, message: `Sent ${spec.label}.` };
+    }
+    case 'set-res-2560x1600':
+    case 'set-res-1920x1200':
+    case 'set-res-1920x1080':
+    case 'set-res-1600x900': {
+      const m = /^set-res-(\d+)x(\d+)$/.exec(action);
+      const targetW = Number(m[1]);
+      const targetH = Number(m[2]);
+      const ps = `
+Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+public class DispRes {
+  [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Ansi)]
+  public struct DEVMODE {
+    [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string dmDeviceName;
+    public short dmSpecVersion; public short dmDriverVersion; public short dmSize; public short dmDriverExtra;
+    public int dmFields; public int dmPositionX; public int dmPositionY;
+    public int dmDisplayOrientation; public int dmDisplayFixedOutput;
+    public short dmColor; public short dmDuplex; public short dmYResolution; public short dmTTOption; public short dmCollate;
+    [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string dmFormName;
+    public short dmLogPixels; public int dmBitsPerPel; public int dmPelsWidth; public int dmPelsHeight;
+    public int dmDisplayFlags; public int dmDisplayFrequency;
+    public int dmICMMethod; public int dmICMIntent; public int dmMediaType; public int dmDitherType;
+    public int dmReserved1; public int dmReserved2; public int dmPanningWidth; public int dmPanningHeight;
+  }
+  [DllImport("user32.dll", CharSet = CharSet.Ansi)] public static extern bool EnumDisplaySettings(string dev, int modeNum, ref DEVMODE dm);
+  [DllImport("user32.dll", CharSet = CharSet.Ansi)] public static extern int ChangeDisplaySettings(ref DEVMODE dm, int flags);
+  public static string SetMode(int w, int h) {
+    DEVMODE best = new DEVMODE();
+    bool found = false;
+    int bestHz = 0;
+    for (int i = 0; ; i++) {
+      DEVMODE dm = new DEVMODE();
+      dm.dmSize = (short)Marshal.SizeOf(typeof(DEVMODE));
+      if (!EnumDisplaySettings(null, i, ref dm)) break;
+      if (dm.dmPelsWidth == w && dm.dmPelsHeight == h && dm.dmBitsPerPel == 32 && dm.dmDisplayFrequency >= bestHz) {
+        best = dm;
+        bestHz = dm.dmDisplayFrequency;
+        found = true;
+      }
+    }
+    if (!found) return "UNSUPPORTED";
+    int rc = ChangeDisplaySettings(ref best, 0);
+    return rc == 0 ? ("OK:" + w + "x" + h + "@" + bestHz + "Hz") : ("ERR:" + rc);
+  }
+}
+"@
+Write-Output ([DispRes]::SetMode(${targetW}, ${targetH}))
+`;
+      const r = await runPowerShell(ps, 6000);
+      const out = (r.stdout || '').trim();
+      if (out.startsWith('OK:')) {
+        return { ok: true, message: `Display set to ${out.slice(3)}.` };
+      }
+      if (out === 'UNSUPPORTED') {
+        return { ok: false, message: `${targetW}x${targetH} is not supported by the active monitor (install Apollo/VDD for custom resolutions).` };
+      }
+      return { ok: false, message: `Resolution change failed (${out || r.stderr || 'unknown'}).` };
+    }
+    case 'sunshine-mon-1':
+    case 'sunshine-mon-2': {
+      const fKey = action === 'sunshine-mon-1' ? '0x70' : '0x71';
+      const label = action === 'sunshine-mon-1' ? 'Monitor 1' : 'Monitor 2';
+      const ps = `
+Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public class SK { [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra); }'
+[SK]::keybd_event(0xA2, 0, 0, [UIntPtr]::Zero)
+[SK]::keybd_event(0xA4, 0, 0, [UIntPtr]::Zero)
+[SK]::keybd_event(0xA0, 0, 0, [UIntPtr]::Zero)
+Start-Sleep -Milliseconds 35
+[SK]::keybd_event(${fKey}, 0, 0, [UIntPtr]::Zero)
+Start-Sleep -Milliseconds 50
+[SK]::keybd_event(${fKey}, 0, 2, [UIntPtr]::Zero)
+[SK]::keybd_event(0xA0, 0, 2, [UIntPtr]::Zero)
+[SK]::keybd_event(0xA4, 0, 2, [UIntPtr]::Zero)
+[SK]::keybd_event(0xA2, 0, 2, [UIntPtr]::Zero)
+`;
+      await runPowerShell(ps);
+      return { ok: true, message: `Sent Sunshine switch hotkey -> ${label}.` };
+    }
+    case 'pull-windows-m1': {
+      const ps = `
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -TypeDefinition @"
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using System.Text;
+public class WinPull {
+  public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+  [DllImport("user32.dll")] public static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
+  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern int GetWindowTextLength(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
+  [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
+  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+  [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr hwnd, int dwAttribute, out int pvAttribute, int cbAttribute);
+  [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left; public int Top; public int Right; public int Bottom; }
+  public static int PullToPrimary(int px, int py, int pw, int ph) {
+    int moved = 0;
+    EnumWindows((h, l) => {
+      if (!IsWindowVisible(h) || IsIconic(h) || GetWindowTextLength(h) == 0) return true;
+      int cloaked = 0;
+      DwmGetWindowAttribute(h, 14, out cloaked, 4);
+      if (cloaked != 0) return true;
+      RECT r;
+      if (!GetWindowRect(h, out r)) return true;
+      int w = r.Right - r.Left;
+      int hh = r.Bottom - r.Top;
+      if (w < 120 || hh < 80) return true;
+      int cx = r.Left + w / 2;
+      int cy = r.Top + hh / 2;
+      bool onPrimary = (cx >= px && cx < px + pw && cy >= py && cy < py + ph);
+      if (!onPrimary) {
+        ShowWindow(h, 9);
+        int nw = Math.Min(w, pw - 80);
+        int nh = Math.Min(hh, ph - 80);
+        int nx = px + Math.Max(40, (pw - nw) / 2);
+        int ny = py + Math.Max(40, (ph - nh) / 2);
+        SetWindowPos(h, IntPtr.Zero, nx, ny, nw, nh, 0x0004 | 0x0040);
+        moved++;
+      }
+      return true;
+    }, IntPtr.Zero);
+    return moved;
+  }
+}
+"@
+$wa = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+$count = [WinPull]::PullToPrimary($wa.X, $wa.Y, $wa.Width, $wa.Height)
+Write-Output $count
+`;
+      const r = await runPowerShell(ps, 8000);
+      return { ok: true, message: `Pulled ${r.stdout || '0'} window(s) onto Monitor 1.` };
+    }
     default:
       return { ok: false, message: `Unknown action: ${action}` };
   }

@@ -179,7 +179,8 @@ foreach ($game in $installedGames) {
 
     $payload = @{
         name          = $game.Name
-        cmd           = ('steam://rungameid/{0}' -f $game.AppId)
+        cmd           = ''
+        detached      = @(('cmd /c start "" "steam://rungameid/{0}"' -f $game.AppId))
         'auto-detach' = $true
         'wait-all'    = $true
         'image-path'  = $coverPng

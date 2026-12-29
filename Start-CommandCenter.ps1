@@ -6,7 +6,7 @@
 
 [CmdletBinding()]
 param(
-    [int]$Port = 8080,
+    [int]$Port = 8085,
     [switch]$Stop
 )
 
@@ -36,17 +36,16 @@ if (-not (Test-Path $serverScript)) {
     throw "Server script not found at $serverScript"
 }
 
-if (Test-Path $pidFile) {
-    $oldPid = Get-Content $pidFile -ErrorAction SilentlyContinue
-    if ($oldPid -and (Get-Process -Id ([int]$oldPid) -ErrorAction SilentlyContinue)) {
-        Write-Host ("Command Center already running (PID {0})." -f $oldPid) -ForegroundColor Green
-    }
-    else {
+$alreadyListening = Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1
+if ($null -ne $alreadyListening) {
+    Write-Host ("Command Center already listening on port {0} (PID {1})." -f $Port, $alreadyListening.OwningProcess) -ForegroundColor Green
+    New-Item -ItemType Directory -Path (Split-Path $pidFile) -Force | Out-Null
+    Set-Content -Path $pidFile -Value $alreadyListening.OwningProcess -Encoding Ascii
+}
+else {
+    if (Test-Path $pidFile) {
         Remove-Item $pidFile -Force -ErrorAction SilentlyContinue
     }
-}
-
-if (-not (Test-Path $pidFile)) {
     $env:PORT = "$Port"
     $env:HOST = '127.0.0.1'
     $proc = Start-Process -FilePath 'node.exe' -ArgumentList ('"{0}"' -f $serverScript) -WindowStyle Hidden -PassThru

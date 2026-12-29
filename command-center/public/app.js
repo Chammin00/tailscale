@@ -181,6 +181,7 @@ document.querySelectorAll('[data-action]').forEach((btn) => {
   btn.addEventListener('click', async () => {
     const action = btn.getAttribute('data-action');
     if (action === 'lock' && !confirm('Lock CHAMPC right now?')) return;
+    if (action === 'key-alt-f4' && !confirm('Send Alt+F4 to close the active window on CHAMPC?')) return;
     btn.disabled = true;
     try {
       const res = await fetch('/api/action', {

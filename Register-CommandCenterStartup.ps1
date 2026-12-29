@@ -35,8 +35,16 @@ if (-not (Test-Path $launcherPs1)) {
 }
 
 $vbsContent = @"
+Set fso = CreateObject("Scripting.FileSystemObject")
 Set shell = CreateObject("WScript.Shell")
-shell.Run "powershell.exe -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File ""$launcherPs1""", 0, False
+target = "$launcherPs1"
+For i = 1 To 20
+    If fso.FileExists(target) Then Exit For
+    WScript.Sleep 3000
+Next
+If fso.FileExists(target) Then
+    shell.Run "powershell.exe -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File """ & target & """ -Port 8085", 0, False
+End If
 "@
 
 Set-Content -Path $vbsPath -Value $vbsContent -Encoding Ascii

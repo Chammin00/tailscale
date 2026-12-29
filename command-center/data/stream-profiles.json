@@ -1,0 +1,49 @@
+{
+  "activeId": "rog-ally",
+  "profiles": [
+    {
+      "id": "rog-ally",
+      "name": "ROG Ally (1080p · 120Hz)",
+      "device": "ROG Ally",
+      "resolution": "1920x1080",
+      "fps": 120,
+      "bitrateMbps": 35,
+      "codec": "HEVC / AV1",
+      "hdr": true,
+      "notes": "Best for home Wi-Fi or direct Tailscale with VRR/120Hz."
+    },
+    {
+      "id": "z-fold-6",
+      "name": "Galaxy Z Fold 6 (Unfolded · 120Hz)",
+      "device": "Z Fold 6 / Z Fold 3",
+      "resolution": "2160x1856",
+      "fps": 120,
+      "bitrateMbps": 30,
+      "codec": "HEVC",
+      "hdr": true,
+      "notes": "Custom aspect ratio for unfolded inner display with controller."
+    },
+    {
+      "id": "chromebook",
+      "name": "Chromebook (1080p · 60Hz)",
+      "device": "Chromebook",
+      "resolution": "1920x1080",
+      "fps": 60,
+      "bitrateMbps": 20,
+      "codec": "H.264 / HEVC",
+      "hdr": false,
+      "notes": "Balanced bandwidth for remote work & casual gaming over Tailscale."
+    },
+    {
+      "id": "away-cellular",
+      "name": "Away / Cellular Saver (720p · 60Hz)",
+      "device": "Any Mobile (5G / DERP)",
+      "resolution": "1280x720",
+      "fps": 60,
+      "bitrateMbps": 10,
+      "codec": "HEVC",
+      "hdr": false,
+      "notes": "Resilient preset when routed through Tailscale DERP or hotel Wi-Fi."
+    }
+  ]
+}
